@@ -1,8 +1,8 @@
 # Progress sync
 
-System > Hide features > KOSync hides the Sync page and manual button and stops all KOSync requests.
+System > Hidden features > KOSync hides the Sync page and manual button and stops all KOSync requests.
 
-- Applying it cancels an active request and discards a pending remote-position choice. Account credentials remain saved. Uncheck it to make KOSync available again. This does not disable Kobo’s own sync.
+- Applying it cancels an active request and discards a pending remote-position choice. Account credentials remain saved. Uncheck it to make KOSync available again. On Kobo and Tolino, the device’s own sync stays active.
 
 ## KOSync accounts
 
@@ -10,13 +10,15 @@ System > Hide features > KOSync hides the Sync page and manual button and stops 
   - Sign in, Sync now, Sign out and Learn more use left-aligned, vertically centered labels, with the same inset as the account rows. Enter your server URL. Until a server is set, the field starts with `https://`.
   - Saving only that prefix leaves the server unset. The server can use HTTP or HTTPS. HTTPS is the default. HTTP sends authentication and progress without encryption; use it only on a trusted network.
   - Include a path prefix if the server is hosted under one. Do not include credentials, a query or a fragment in the URL. Kobalt does not register new accounts. Device name defaults to the detected model followed by “(Kobalt)”.
+  - During sign-in, Kobalt checks the server and shows the detected sync system in a small info label below the address in the Server URL row. It recognizes the official KOReader endpoint, Calibre-Web Automated, Calibre-Web NextGen, Grimmory and BookOrbit. After successful sign-in, an unidentified server is shown as KOSync compatible. For a saved account, opening Sync settings while connected checks for a missing product label. It keeps the saved URL and credentials.
+  - A recognized server can use its website URL or its full sync endpoint. If a reverse proxy hides the product page, use the full sync endpoint for a standard KOSync server. Calibre-Web sign-in requires a recognized setup page and HTTPS. Use a Calibre-Web app password if the server offers one.
   - Edit it to choose a custom name, or clear the field to restore the default. Mac uses its hardware model identifier; unrecognized Kobo models use “Kobo (Kobalt)”. The device ID stays the same when the name changes.
   - The Sync page shows the last successful progress sync for this account on this device in local time. This timestamp survives restarts. Failed or cancelled attempts do not change it.
 
 - Sign in checks the server URL, username and password before connecting. It identifies the first field that needs attention. After a failed attempt, correct the fields and tap Sign in again. Kobalt keeps the password in memory for this retry. Successful sign-in, sign-out, sleep and leaving Sync clear the password field.
 
 - Without a successfully authenticated account, KOSync does not start periodic checks, prepare a network connection, delay opening or show a sync prompt.
-  - Signing out or disabling automatic sync stops periodic syncs. With automatic sync disabled, eligible books show a manual sync button beside Search in the top toolbar. The button is hidden when signed out or when automatic sync is enabled.
+  - Confirm Sign out to disconnect the account on this device. Local reading progress stays available. Signing out or disabling automatic sync stops periodic syncs. With automatic sync disabled, eligible books show a manual sync button beside Search in the top toolbar. The button is hidden when signed out or when automatic sync is enabled.
   - The first tap explains manual sync and offers Sync now or Cancel. Confirming remembers the explanation; later taps sync immediately. Cancel keeps the explanation for the next tap. Manual mode does not sync on open, close, sleep, wake or Android pause.
   - Signing in prepares a connection only after the user requests it.
 
@@ -66,7 +68,8 @@ System > Hide features > KOSync hides the Sync page and manual button and stops 
 
 ## Choosing a synced position
 
-- A different position from another device asks before moving. Kobalt resolves the remote chapter, its page in this device's layout and the source order on its engine worker, without moving the reader. The title says what happened: "You read further on another device" or "The synced position is behind you". The reported percentage does not decide direction.
+- A different position from another device asks before moving by default. Turn on Jump ahead automatically in the Automatic sync sheet to apply a later position during automatic sync, including when it connects to Wi-Fi as you open a book. Earlier positions and positions Kobalt cannot compare still ask. Sync now continues to ask before moving.
+- Kobalt resolves the remote chapter, its page in this device's layout and the source order on its engine worker, without moving the reader. The title says what happened: "You read further on another device" or "The synced position is behind you". The reported percentage does not decide direction.
 
 - A graph under the title shows where you are, where the sync would take you and which way.
   - A jump of 12 pages or fewer shows a row of pages: the current page has a thick outline, the synced page is filled and the pages between are gray.
@@ -114,7 +117,7 @@ System > Hide features > KOSync hides the Sync page and manual button and stops 
 
 - Failed sign-in, position reads and uploads show the specific failure instead of a generic saved-locally message.
   - Messages distinguish name resolution, refused or closed connections, TLS trust or handshake failures, deadlines, HTTP rejection and incompatible responses. HTTP 401 asks the user to check credentials and account existence. HTTP 403 asks the user to check permissions.
-  - A route error or redirect asks the user to check the URL and path prefix. The endpoint must support KOSync’s `x-auth-user` and `x-auth-key` authentication. A service name alone does not establish compatibility.
+  - A route error or redirect asks the user to check the URL and path prefix.
   - Kobalt does not forward credentials through redirects or disable certificate verification. Failed syncs keep the local reading position.
 
 - When no connection is available, sync says so and asks the user to connect to Wi-Fi. This also applies when periodic sync waits for Wi-Fi or a final sync has no connection. No KOSync request is sent in these cases. A connection preparation deadline reports that no connection became available before the timeout.

@@ -1,4 +1,5 @@
 #include "check.h"
+#include "epub_fixture.h"
 #include "engine_fixtures.h"
 #include "engine/blaze/extensions/word_cache.h"
 #include "reader_inputs.h"
@@ -6,11 +7,247 @@
 #include <QGuiApplication>
 #include <QTemporaryDir>
 #include <koblaze.h>
+#include <lvfntman.h>
+#include <lvdrawbuf.h>
+#include <lvrend.h>
+#include <lvtextfm.h>
 
 using kobalt::EngineDocument;
 
 namespace {
 const QSize viewport(800, 1136);
+
+// A hit on the oldest glyph must protect it from the next eviction.
+void checkGlyphEviction()
+{
+    const int bytes = offsetof(LVFontGlyphCacheItem, bmp) + 1;
+    LVFontGlobalGlyphCache global(2 * bytes);
+    LVFontLocalGlyphCache local(&global);
+    auto add = [&](lChar32 value) {
+        local.put(LVFontGlyphCacheItem::newItem(&local, value, 1, 1));
+    };
+    add(U'A');
+    add(U'a');
+    require(local.getByChar(U'A'), "Cannot find the oldest glyph");
+    add(U'!');
+    require(local.getByChar(U'A') && !local.getByChar(U'a') && local.getByChar(U'!'),
+            "A recently used glyph was evicted");
+    global.clear();
+    require(!local.getByChar(U'!'), "Global eviction left a local glyph");
+}
+
+void checkShortRtlRuns()
+{
+    require(InitFontManager(lString8()), "Cannot initialize shaping fonts");
+    require(fontMan->RegisterFont(lString8(KOBALT_FONT_DIRECTORY "/NotoSerifHebrew-Regular.ttf"))
+                    && fontMan->RegisterFont(
+                            lString8(KOBALT_FONT_DIRECTORY "/NotoNaskhArabic-Regular.ttf")),
+            "Cannot register shaping fonts");
+    fontMan->SetKerningMode(KERNING_MODE_HARFBUZZ);
+    for (const auto &family : { "Noto Serif Hebrew", "Noto Naskh Arabic" }) {
+        auto font = fontMan->GetFont(48, 400, false, css_ff_serif, lString8(family));
+        require(!font.isNull() && font->getTypeFace() == lString8(family), "Wrong shaping font");
+        const auto render = [&](const lString32 &text, bool measureFirst) {
+            const unsigned hints = LFNT_HINT_DIRECTION_KNOWN | LFNT_HINT_DIRECTION_IS_RTL;
+            lUInt16 widths[8]{};
+            lUInt8 flags[8]{};
+            const auto measure = [&] {
+                require(font->measureText(text.c_str(), text.length(), widths, flags, 512, U'?',
+                                          nullptr, 0, false, hints)
+                                == text.length(),
+                        "Incomplete short run");
+            };
+            LVColorDrawBuf buf(256, 96, 32);
+            buf.Clear(0xffffff);
+            buf.SetTextColor(0);
+            if (measureFirst)
+                measure();
+            const int advance = font->DrawTextString(&buf, 0, 0, text.c_str(), text.length(), U'?',
+                                                     nullptr, false, nullptr, hints);
+            if (!measureFirst)
+                measure();
+            QByteArray result(reinterpret_cast<const char *>(widths), sizeof(widths));
+            result.append(reinterpret_cast<const char *>(flags), sizeof(flags));
+            result.append(QByteArray::number(advance));
+            for (int y = 0; y < buf.GetHeight(); ++y)
+                result.append(reinterpret_cast<const char *>(buf.GetScanLine(y)), buf.GetRowSize());
+            return result;
+        };
+        // The first two words collide in a 64-slot cache. The marked words can
+        // produce a different number of glyphs than input codepoints.
+        const lString32 runs[] = { U"אר", U"בכ", U"שָׁלוֹם", U"لَا" };
+        QVector<QByteArray> expected;
+        for (const auto &run : runs) {
+            font->clearCache();
+            expected.append(render(run, false));
+        }
+        require(expected[0] != expected[1] || font->getTypeFace() != lString8("Noto Serif Hebrew"),
+                "Colliding Hebrew words must have different glyphs");
+        for (int i = 0; i < expected.size(); ++i) {
+            require(render(runs[i], true) == expected[i] && render(runs[i], false) == expected[i],
+                    "Reused RTL shaping changed the glyphs or their widths");
+        }
+    }
+    ShutdownFontManager();
+}
+
+void checkFallbackChainChange()
+{
+    require(InitFontManager(lString8()), "Cannot initialize fallback chain fixture fonts");
+    for (const char *file : { KOBALT_FONT_DIRECTORY "/InstrumentSerif-Regular.ttf",
+                              KOBALT_FONT_DIRECTORY "/IBMPlexMono-Regular.ttf",
+                              KOBALT_FONT_DIRECTORY "/NotoSerif-Regular.ttf" })
+        require(fontMan->RegisterFont(lString8(file)),
+                "Cannot register fallback chain fixture font");
+    {
+        fontMan->SetFallbackFontSizesAdjusted(false);
+        LVFontStyleContext context{ nullptr, 0, false };
+        const auto font = [&](const char *family, int features = 0) {
+            auto result = fontMan->GetFont(25, 400, false, css_ff_serif, lString8(family), features,
+                                           -1, false, nullptr, -1, &context);
+            require(!result.isNull(), "Cannot load fallback chain fixture font");
+            return result;
+        };
+        const auto width = [&](const LVFontRef &face, bool asFallback) {
+            LVFont::glyph_info_t glyph{};
+            require(face->getGlyphInfo(U'Ж', &glyph, U'?', false, asFallback),
+                    "Cannot measure Ж in the fallback chain");
+            return glyph.width;
+        };
+        const auto first = font("Instrument Serif");
+        const auto mono = font("IBM Plex Mono");
+        const auto serif = font("Noto Serif");
+        require(!first->hasOwnGlyph(U'Ж') && mono->hasOwnGlyph(U'Ж') && serif->hasOwnGlyph(U'Ж'),
+                "Ж must come from the second font in the fallback chain");
+        const auto monoWidth = width(mono, false);
+        const auto serifWidth = width(serif, false);
+        require(monoWidth != serifWidth, "The fallback fonts must give Ж different widths");
+        require(fontMan->SetFallbackFontFaces(lString8("Instrument Serif"))
+                        && width(first, true) != monoWidth,
+                "The fallback chain without a successor must substitute a glyph for Ж");
+        require(fontMan->SetFallbackFontFaces(lString8("Instrument Serif|IBM Plex Mono"))
+                        && width(first, true) == monoWidth,
+                "Appending IBM Plex Mono must clear the cached miss for Ж");
+        require(fontMan->SetFallbackFontFaces(lString8("Instrument Serif|Noto Serif"))
+                        && width(first, true) == serifWidth,
+                "A live fallback face must use the new second font after a list change");
+        fontMan->SetFallbackFontSizesAdjusted(true);
+        const auto warmWidth = width(first, true);
+        first->setNextFallbackFont(LVFontRef());
+        const auto coldWidth = width(first, true);
+        require(coldWidth != serifWidth && warmWidth == coldWidth,
+                "Changing fallback sizing must update the size of an already resolved successor");
+
+        fontMan->SetFallbackFontSizesAdjusted(false);
+        const auto smallCaps = font("Instrument Serif", LFNT_OT_FEATURES_P_SMCP);
+        require(fontMan->SetFallbackFontFaces(lString8("IBM Plex Mono"))
+                        && width(smallCaps, false) == monoWidth,
+                "Small caps must use the configured fallback for Ж");
+        require(fontMan->SetFallbackFontFaces(lString8("Noto Serif"))
+                        && width(smallCaps, false) == serifWidth,
+                "A live small-caps face must use the new fallback after a list change");
+    }
+    ShutdownFontManager();
+}
+
+void checkReentrantFallback()
+{
+    require(InitFontManager(lString8()), "Cannot initialize fallback fonts");
+    for (auto path : { KOBALT_FONT_DIRECTORY "/IBMPlexSans-Regular.ttf",
+                       KOBALT_FONT_DIRECTORY "/NotoSerifGeorgian-Regular.ttf",
+                       KOBALT_FONT_DIRECTORY "/NotoNaskhArabic-Regular.ttf" })
+        require(fontMan->RegisterFont(lString8(path)), "Cannot register a fallback fixture face");
+    fontMan->SetKerningMode(KERNING_MODE_HARFBUZZ);
+    fontMan->SetFallbackFontSizesAdjusted(false);
+    auto font = fontMan->GetFont(48, 400, false, css_ff_sans_serif, lString8("IBM Plex Sans"));
+    const lChar32 text[] = U"AشB";
+    require(!font.isNull() && font->hasOwnGlyph(text[0]) && !font->hasOwnGlyph(text[1])
+                    && font->hasOwnGlyph(text[2]),
+            "The fallback fixture must surround one missing glyph with known glyphs");
+
+    struct Collector : public SVGGlyphsCollector
+    {
+        QVector<QPair<lUInt32, bool>> adjustments;
+
+        void addGlyph() override { adjustments.append({ _base_char, _can_adjust_from_previous }); }
+    };
+
+    const auto probe = [&](lUInt32 hints) {
+        lUInt16 widths[3]{};
+        lUInt8 flags[3]{};
+        require(font->measureText(text, 3, widths, flags, 512, U'?', nullptr, 0, false, hints) == 3,
+                "The fallback run did not measure all three characters");
+        LVColorDrawBuf buffer(256, 96, 32);
+        buffer.Clear(0xffffff);
+        buffer.SetTextColor(0);
+        const int advance =
+                font->DrawTextString(&buffer, 2, 2, text, 3, U'?', nullptr, false, nullptr, hints);
+        QByteArray raster(reinterpret_cast<const char *>(widths), sizeof(widths));
+        raster.append(reinterpret_cast<const char *>(flags), sizeof(flags));
+        raster.append(QByteArray::number(advance));
+        for (int y = 0; y < buffer.GetHeight(); ++y)
+            raster.append(reinterpret_cast<const char *>(buffer.GetScanLine(y)),
+                          buffer.GetRowSize());
+
+        Collector collector;
+        font->DrawTextString(&buffer, 0, 0, text, 3, U'?', nullptr, false, nullptr, hints, 0, -1, 0,
+                             -1, -1, &collector);
+        return qMakePair(raster, collector.adjustments);
+    };
+
+    for (const bool rtl : { false, true }) {
+        const lUInt32 hints = LFNT_HINT_DIRECTION_KNOWN | (rtl ? LFNT_HINT_DIRECTION_IS_RTL : 0);
+        require(fontMan->SetFallbackFontFaces(lString8("Noto Naskh Arabic")),
+                "Cannot set the non-reentrant fallback baseline");
+        const auto expected = probe(hints);
+        require(!expected.second.isEmpty() && expected.second.last().first == text[rtl ? 0 : 2]
+                        && expected.second.last().second,
+                "The non-reentrant run must allow adjustment after the fallback");
+
+        for (const auto *beforePrimary : { "", "Noto Serif Georgian" }) {
+            lString8 chain(beforePrimary);
+            if (!chain.empty())
+                chain << "|";
+            chain << "IBM Plex Sans|Noto Naskh Arabic";
+            require(fontMan->SetFallbackFontFaces(chain)
+                            && fontMan->GetFallbackFont(48, 400, false, lString8(beforePrimary))
+                                            .get()
+                                    == font.get(),
+                    "The fallback chain must reuse the active face");
+            require(probe(hints) == expected,
+                    "Reentrant fallback changed widths, pixels, or the surrounding SVG glyphs");
+        }
+
+        struct CollectorError
+        {
+        };
+
+        struct ThrowingCollector : public SVGGlyphsCollector
+        {
+            int calls = 0;
+
+            void addGlyph() override
+            {
+                ++calls;
+                throw CollectorError();
+            }
+        } collector;
+
+        LVColorDrawBuf buffer(256, 96, 32);
+        const lUInt32 shapingHints = hints;
+        bool exceptionPropagated = false;
+        try {
+            font->DrawTextString(&buffer, 0, 0, text, 3, U'?', nullptr, false, nullptr, shapingHints,
+                                 0, -1, 0, -1, -1, &collector);
+        } catch (const CollectorError &) {
+            exceptionPropagated = true;
+        }
+        require(exceptionPropagated && collector.calls == 1 && probe(shapingHints) == expected,
+                "A throwing SVG collector must stop drawing and allow the face to shape again");
+    }
+    font.Clear();
+    ShutdownFontManager();
+}
 
 void checkWordCache()
 {
@@ -75,16 +312,8 @@ void open(EngineDocument &model, const QByteArray &body, const QString &face)
 {
     auto files = kobalt::test::engineBook(false, 1, 1);
     files["OEBPS/c1.xhtml"] = kobalt::test::publisherHtml(body);
-    QMap<QString, qint64> sizes;
-    for (auto it = files.cbegin(); it != files.cend(); ++it)
-        sizes[it.key()] = it.value().size();
-    auto resources = std::make_shared<kobalt::ResourceCache>(
-            files.keys(),
-            [files](const QString &name, const kobalt::ResourceCache::Sink &sink, QString *) {
-                const auto bytes = files.value(name);
-                return sink(bytes.constData(), bytes.size());
-            },
-            std::make_shared<std::atomic_bool>(false));
+    const auto sizes = kobalt::test::resourceSizes(files);
+    auto resources = kobalt::test::memoryResources(files);
     QString error;
     require(model.openResources(resources, sizes, viewport, { { "font_face", face } }, &error),
             qPrintable(error));
@@ -153,6 +382,10 @@ void checkExtendedLatin()
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
+    checkGlyphEviction();
+    checkShortRtlRuns();
+    checkFallbackChainChange();
+    checkReentrantFallback();
     checkWordCache();
     checkExtendedLatin();
     for (const auto &face : { QStringLiteral("Libron"), kobalt::test::alternateReadingFace(),

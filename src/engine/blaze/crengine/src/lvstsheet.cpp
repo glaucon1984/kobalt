@@ -185,6 +185,7 @@ enum css_decl_code {
     cssd_line_break3,
     cssd_word_break,
     cssd_box_sizing,
+    cssd_object_fit,
     cssd_caption_side,
     cssd_ruby_position,
     cssd_content,
@@ -355,6 +356,7 @@ static const char * css_decl_name[] = {
     "-webkit-line-break",
     "word-break",
     "box-sizing",
+    "object-fit",
     "caption-side",
     "ruby-position",
     "content",
@@ -874,6 +876,10 @@ bool parse_number_value( const char * & str, css_length_t & value,
         }
         while (*str>='0' && *str<='9') {
             n = n*10 + (*str - '0');
+            // Blaze: the value is stored times 256 in 32 bits. A larger number wrapped
+            // to a small or negative length.
+            if (n > 8388606)
+                n = 8388606;
             str++;
         }
     }
@@ -3432,6 +3438,11 @@ static const char * css_ff_names[] =
     NULL
 };
 
+css_font_family_t cssGenericFontFamily(const char *name)
+{
+    return (css_font_family_t)parse_name(name, css_ff_names, css_ff_inherit);
+}
+
 static const char * css_lst_names[] =
 {
     "", // css_lst_inherit
@@ -3754,6 +3765,15 @@ static const char * css_bs_names[] =
     "", // css_bs_inherit
     "content-box",
     "border-box",
+    NULL
+};
+
+// Blaze: implement the default fill and the aspect-preserving contain fit.
+static const char * css_of_names[] =
+{
+    "", // css_of_inherit
+    "fill",
+    "contain",
     NULL
 };
 
@@ -4571,47 +4591,36 @@ bool LVCssDeclaration::parse( const char * &decl, bool higher_importance, lxmlDo
                                 }
                             }
                             int nn = parse_name( name, css_ff_names, -1 );
-                            if ( nn != -1 ) {
-                                if ( nn == css_ff_inherit ) {
-                                    // "inherit" is invalid when not standalone
-                                    // We have seen books with 'font-family: "Some Font", inherit',
-                                    // that Calibre 3.x would render with "Some Font", while Firefox
-                                    // and Calibre 5.x would consider the whole declaration invalid.
-                                    // So, best to just ignore any non-standalone "inherit", and
-                                    // keep parsing the font names.
-                                }
-                                else {
-                                    // As we browse list from the right, keep replacing
-                                    // the generic family name with the left most one
-                                    n = nn;
-                                }
-                                // Remove generic family name from the font list, or replace it with
-                                // the font name associated to this family if any.
-                                // (Note: this could be handled another way, by doing the replacement
-                                // in lvrend.cpp's getFont(), but it would need another css_ff_unset
-                                // and more tweaks elsewhere. Doing it here also avoid possibly messing
-                                // other platforms that use a font infrastructure better than FreeType
-                                // at categorizing font families.)
-                                lString8 family_font;
-                                bool ignore_font_names_if_family_set = false;
-                                if ( doc && nn != css_ff_inherit ) {
-                                    family_font = ((ldomDocument*)doc)->getFontForFamily((css_font_family_t)nn, ignore_font_names_if_family_set);
-                                }
-                                if ( !family_font.empty() ) {
-                                    list[i] = family_font;
-                                    if ( ignore_font_names_if_family_set )
-                                        ignore_font_names = true; // ignore next font names (we are parsing from right to left)
-                                }
-                                else {
+                            if ( nn == -1 ) {
+                                if ( ignore_font_names )
                                     list.erase( i, 1 );
-                                }
+                                continue;
                             }
-                            else { // Not a generic family name
-                                if ( ignore_font_names ) {
-                                    // We have seen and replaced a generic family name, and requested to ignore font names
-                                    list.erase( i, 1 );
-                                }
+                            if ( nn == css_ff_inherit ) {
+                                // 'inherit' is invalid in a list. Keep any other family names.
+                                list.erase( i, 1 );
+                                continue;
                             }
+                            // Keep the leftmost generic family as the last resort.
+                            n = nn;
+                            auto *document = static_cast<ldomDocument*>(doc);
+                            lString8 family_font;
+                            bool ignore_font_names_if_family_set = false;
+                            if ( document )
+                                family_font = document->getFontForFamily((css_font_family_t)nn, ignore_font_names_if_family_set);
+                            if ( !family_font.empty() && ignore_font_names_if_family_set )
+                                ignore_font_names = true; // we parse names from right to left
+
+                            // Kobalt resolves generic families in the selector, where
+                            // they remain distinguishable from named publisher faces
+                            // and from the implicit font on unstyled text.
+                            if ( document && (document->getDocFlags() &
+                                    (DOC_FLAG_REGULAR_FALLBACK_WEIGHT | DOC_FLAG_REGULAR_LIGHT_WEIGHTS)) )
+                                continue;
+                            if ( family_font.empty() )
+                                list.erase( i, 1 );
+                            else
+                                list[i] = family_font;
                         }
                         strValue = joinPropertyValueList( list );
                     }
@@ -5647,16 +5656,17 @@ bool LVCssDeclaration::parse( const char * &decl, bool higher_importance, lxmlDo
             case cssd_border_bottom_left_radius:
                 IF_g_PUSH_LENGTH_AND_break(2, false, css_val_screen_px, 0);
                 {
-                    // Individual corner: accepts 1 or 2 values (h [ '/' v ])
+                    // Two values set horizontal and vertical radii. Keep accepting the legacy slash.
                     css_length_t h, v;
                     if (!parse_number_value( decl, h, true ))
                         break;
+                    const char *afterHorizontal = decl;
                     skip_spaces(decl);
                     if (*decl == '/') {
                         decl++; skip_spaces(decl);
                         if (!parse_number_value( decl, v, true ))
                             break;
-                    } else {
+                    } else if (decl == afterHorizontal || !parse_number_value(decl, v, true)) {
                         v = h; // single value => same for vertical
                     }
                     buf<<(lUInt32) (prop_code | importance | parse_important(decl));
@@ -5822,6 +5832,10 @@ bool LVCssDeclaration::parse( const char * &decl, bool higher_importance, lxmlDo
             case cssd_box_sizing:
                 IF_g_SET_n_AND_break(false, css_bs_inherit, css_bs_content_box);
                 n = parse_name( decl, css_bs_names, -1 );
+                break;
+            case cssd_object_fit:
+                IF_g_SET_n_AND_break(false, css_of_inherit, css_of_fill);
+                n = parse_name( decl, css_of_names, -1 );
                 break;
             case cssd_caption_side:
                 IF_g_SET_n_AND_break(true, css_cs_inherit, css_cs_top);
@@ -6023,8 +6037,14 @@ static void apply_cr_apply_func( cr_apply_func_t apply_func, css_style_rec_t * s
                 is_rel_minus = true;
                 str++;
             }
-            unsigned num;
-            if ( parse_integer(str, num) ) {
+            skip_spaces(str);
+            if (*str >= '0' && *str <= '9') {
+                int num = 0;
+                do {
+                    // Magnitudes above 7 all reach the same clamp limit.
+                    num = std::min(7, num * 10 + (*str - '0'));
+                    ++str;
+                } while (*str >= '0' && *str <= '9');
                 // Note: per-specs, any trailing non-digits cause no issue (that is:
                 // size="1" and size="1zz" are both valid and result in the same value)
                 if ( is_rel_plus )
@@ -6889,6 +6909,9 @@ void LVCssDeclaration::apply( css_style_rec_t * style, const ldomNode * node ) c
             break;
         case cssd_box_sizing:
             style->Apply( (css_box_sizing_t) *p++, &style->box_sizing, imp_bit_box_sizing, is_important );
+            break;
+        case cssd_object_fit:
+            style->Apply( (css_object_fit_t) *p++, &style->object_fit, imp_bit_object_fit, is_important );
             break;
         case cssd_caption_side:
             style->Apply( (css_caption_side_t) *p++, &style->caption_side, imp_bit_caption_side, is_important );

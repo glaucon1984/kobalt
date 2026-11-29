@@ -1,7 +1,7 @@
 // Refresh hooks of the reader, mapped onto the pbink platform plugin: a "clean" page refresh
 // becomes a full (flashing) e-ink update of the next frame; everything else stays with the
 // plugin's per-frame partial update.
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
 #include <QGuiApplication>
 #include <QWidget>
 #include <qpa/qplatformnativeinterface.h>
@@ -30,13 +30,12 @@ void animateNextFrame(int direction) {
     if (auto fn = native->platformFunction("pbinkAnimateNext"))
         reinterpret_cast<void (*)(int)>(fn)(direction);
 }
-void textRefresh(QWidget *) {}
-// The cover replacing the opening placeholder: the plugin's per-frame partial update, as for text.
-void coverRefresh(QWidget *) {}
-void pageRefresh(QWidget *widget, bool clean, bool) {
+// Interface text, the cover replacing the opening placeholder and an ordinary page all stay with
+// the plugin's per-frame partial update; only a clean page asks for the flash.
+void requestRefresh(QWidget *widget, RefreshIntent intent) {
     if (!widget)
         return;
-    if (clean) {
+    if (intent == RefreshIntent::CleanPage) {
         flashNext();
         widget->update();
     }

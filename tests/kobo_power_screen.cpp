@@ -1,4 +1,5 @@
 #include "platforms/kobo/common/home_sleep_screen.h"
+#include "tests/pewter/database_formats.h"
 #include "platforms/kobo/display/sleep_refresh.h"
 #include "platforms/kobo/common/native_ui.h"
 #include "platforms/kobo/common/reader_environment.h"
@@ -363,7 +364,7 @@ private slots:
         QCOMPARE(wasVerified, shown);
         QVERIFY(prepared);
         QVERIFY(owner.waitingForFonts());
-        const auto frame = [&] { return power.findChild<QWidget *>("rrSleepFrame"); };
+        const auto frame = [&] { return power.findChild<QWidget *>("sleepFrame"); };
         QImage initial;
         QPointer<QWidget> original;
         if (shown) {
@@ -519,7 +520,7 @@ private slots:
             power.setGeometry(window.rect());
             if (shown == reading)
                 QVERIFY(presentation->presentSleepScreen(shot.image, shot.orientation));
-            auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+            auto *frame = power.findChild<QWidget *>("sleepFrame");
             QVERIFY(frame);
             const auto expectedOrientation = followReading       ? Qt::ScreenOrientation(reading)
                     : reading == Qt::InvertedPortraitOrientation ? Qt::InvertedPortraitOrientation
@@ -562,10 +563,10 @@ private slots:
             database.setDatabaseName(directory.path() + "/native.sqlite");
             QVERIFY(database.open());
             QSqlQuery query(database);
-            QVERIFY(query.exec(
-                    "CREATE TABLE content (ContentID TEXT, ContentType INTEGER, DateLastRead TEXT)"));
-            QVERIFY(query.exec(
-                    "INSERT INTO content VALUES ('private', 6, '2026-10-24T09:00:00Z')"));
+            QVERIFY(pewter::formats::createDatabase(database, pewter::formats::nativeFormat()));
+            QVERIFY(pewter::formats::addContent(
+                    database,
+                    { { "ContentID", "private" }, { "DateLastRead", "2026-10-24T09:00:00Z" } }));
             QVERIFY(storage::writeBookState(
                     paths, "private",
                     { { "book", "private" }, { "hide_book_on_sleep_screen", true } }));
@@ -601,7 +602,7 @@ private slots:
                 for (bool off : { false, true }) {
                     owner.prepare(true, off);
                     owner.present();
-                    auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+                    auto *frame = power.findChild<QWidget *>("sleepFrame");
                     QVERIFY(frame);
                     const auto neutral = sleep::privateSnapshot(window.size(), preferences);
                     const auto expected = reader::sleepDesignImage(
@@ -627,7 +628,7 @@ private slots:
                 nickel::HomeSleepScreen restored(paths, nullptr);
                 QVERIFY(restored.preparePrivateScreen());
                 restored.present();
-                auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+                auto *frame = power.findChild<QWidget *>("sleepFrame");
                 QVERIFY(frame);
                 QCOMPARE(frame->grab().toImage().convertToFormat(QImage::Format_RGB32),
                          reader::sleepDesignImage(privateShot.image, privateShot, 67,
@@ -652,7 +653,7 @@ private slots:
                 nickel::HomeSleepScreen restored(paths, nullptr);
                 QVERIFY(restored.preparePrivateScreen(off));
                 restored.present();
-                auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+                auto *frame = power.findChild<QWidget *>("sleepFrame");
                 QVERIFY(frame);
                 QCOMPARE(frame->grab().toImage().convertToFormat(QImage::Format_RGB32),
                          reader::sleepDesignImage(completed.image, completed, 67,
@@ -664,16 +665,18 @@ private slots:
             nickel::HomeSleepScreen restarted(paths, nullptr);
             QVERIFY(restarted.preparePrivateScreen());
             restarted.present();
-            QVERIFY(power.findChild<QWidget *>("rrSleepFrame"));
+            QVERIFY(power.findChild<QWidget *>("sleepFrame"));
             restarted.clear();
-            QVERIFY(query.exec("INSERT INTO content VALUES ('public', 6, '2026-10-24T09:00:01Z')"));
+            QVERIFY(pewter::formats::addContent(
+                    database,
+                    { { "ContentID", "public" }, { "DateLastRead", "2026-10-24T09:00:01Z" } }));
             QVERIFY(!restarted.preparePrivateScreen());
             restarted.present();
-            QVERIFY(!power.findChild<QWidget *>("rrSleepFrame"));
+            QVERIFY(!power.findChild<QWidget *>("sleepFrame"));
             // During opening, Nickel may not have committed this book's last-read stamp yet.
             QVERIFY(restarted.preparePrivateScreen(false, "private"));
             restarted.present();
-            QVERIFY(power.findChild<QWidget *>("rrSleepFrame"));
+            QVERIFY(power.findChild<QWidget *>("sleepFrame"));
             restarted.clear();
             QVERIFY(query.exec(
                     "UPDATE content SET DateLastRead = '2026-10-24T09:00:02Z' WHERE ContentID = 'private'"));
@@ -703,13 +706,16 @@ private slots:
         database.setDatabaseName(directory.path() + "/native.sqlite");
         QVERIFY(database.open());
         QSqlQuery query(database);
-        QVERIFY(query.exec("CREATE TABLE content (ContentID TEXT, ContentType INTEGER, "
-                           "DateLastRead TEXT, Title TEXT, Attribution TEXT, ImageId TEXT, "
-                           "___PercentRead INTEGER, ReadStatus INTEGER)"));
+        QVERIFY(pewter::formats::createDatabase(database, pewter::formats::nativeFormat()));
         // Nickel's percentage wins over the one Kobalt saved.
-        QVERIFY(query.exec(
-                "INSERT INTO content VALUES ('kobalt-book', 6, "
-                "'2026-11-14T08:00:00Z', 'Type Tester', 'N. Farbridge', 'no-image', 42, 1)"));
+        QVERIFY(pewter::formats::addContent(database,
+                                            { { "ContentID", "kobalt-book" },
+                                              { "DateLastRead", "2026-11-14T08:00:00Z" },
+                                              { "Title", "Type Tester" },
+                                              { "Attribution", "N. Farbridge" },
+                                              { "ImageId", "no-image" },
+                                              { "___PercentRead", 42 },
+                                              { "ReadStatus", 1 } }));
         QJsonObject positions;
         positions[sleep::value(sleep::Design::Seal)] = sleep::value(sleep::Place::TopLeft);
         QVERIFY(storage::writeBookState(paths, "kobalt-book",
@@ -736,7 +742,7 @@ private slots:
         choose(sleep::Design::Seal);
         QVERIFY(owner.prepareHomeScreen());
         owner.present();
-        auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+        auto *frame = power.findChild<QWidget *>("sleepFrame");
         QVERIFY(frame);
         QSize size = window.size();
         size = QSize(qMin(size.width(), size.height()), qMax(size.width(), size.height()));
@@ -761,12 +767,99 @@ private slots:
         choose(sleep::Design::Page);
         QVERIFY(owner.prepareHomeScreen(true));
         owner.present();
-        frame = power.findChild<QWidget *>("rrSleepFrame");
+        frame = power.findChild<QWidget *>("sleepFrame");
         QVERIFY(frame);
         QVERIFY(frame->grab().toImage()
                 != reader::sleepDesignImage(expected.image, expected, 67,
                                             reader::SleepStatus::PoweredOff));
         owner.clear();
+        // A page-based power-off design must use the original Home screen even
+        // when a different sleep design and Nickel's sleep view cover it.
+        power.hide();
+        sleep::Custom custom;
+        custom.same = false;
+        custom.sleep = { sleep::Mode::Plain, sleep::Design::Seal, {} };
+        custom.off = { sleep::Mode::Page, sleep::Design::Pill, {} };
+        QJsonObject preferences;
+        sleep::setCustom(preferences, custom);
+        sleep::setDesign(preferences, sleep::Design::Custom);
+        QVERIFY(storage::writePreferences(paths.preferences(), preferences));
+        QVERIFY(owner.prepareHomeScreen(true));
+        power.show();
+        const auto pixels = [&] {
+            auto *shown = power.findChild<QWidget *>("sleepFrame");
+            return shown ? shown->grab().toImage() : QImage();
+        };
+        const auto direct = pixels();
+        QVERIFY(!direct.isNull());
+        owner.clear();
+        power.hide();
+        QVERIFY(owner.prepareHomeScreen());
+        power.setStyleSheet("background-color: red");
+        power.show();
+        owner.present();
+        QVERIFY(!pixels().isNull() && pixels() != direct);
+        QVERIFY(owner.prepareHomeScreen(true));
+        owner.present();
+        QCOMPARE(pixels(), direct);
+        power.hide();
+        power.show();
+        QCOMPARE(pixels(), direct);
+        owner.clear();
+        // Nickel may show its power view before reporting that sleep started.
+        // Its artwork must not become the reading-page backdrop at shutdown.
+        QVERIFY(owner.prepareHomeScreen());
+        owner.present();
+        QVERIFY(owner.prepareHomeScreen(true));
+        owner.present();
+        const auto viewFirst = pixels();
+        QVERIFY(!viewFirst.isNull());
+        owner.clear();
+        custom.off.backdrop = sleep::Mode::Plain; // No cover in this fixture.
+        sleep::setCustom(preferences, custom);
+        QVERIFY(storage::writePreferences(paths.preferences(), preferences));
+        QVERIFY(owner.prepareHomeScreen(true));
+        owner.present();
+        QCOMPARE(viewFirst, pixels());
+        owner.clear();
+        power.setStyleSheet({});
+        // Changing the only candidate after sleep makes a second random pick observable.
+        const auto previousDirectory = QDir::currentPath();
+        const auto restoreDirectory = qScopeGuard([&] { QDir::setCurrent(previousDirectory); });
+        QVERIFY(QDir::setCurrent(directory.path()));
+        for (auto mode : { sleep::Mode::Wallpaper, sleep::Mode::Overlay }) {
+            const QString folder = mode == sleep::Mode::Wallpaper ? "wallpapers" : "screensaver";
+            QVERIFY(QDir().mkpath(folder));
+            const auto file = folder + "/art.png";
+            QImage art(60, 90, QImage::Format_ARGB32);
+            art.fill(Qt::green);
+            QVERIFY(art.save(file));
+            custom.same = true;
+            custom.sleep = { mode, sleep::Design::Seal, {} };
+            sleep::setCustom(preferences, custom);
+            QVERIFY(storage::writePreferences(paths.preferences(), preferences));
+            power.hide();
+            QVERIFY(owner.prepareHomeScreen(true));
+            power.show();
+            const auto original = pixels();
+            QVERIFY(!original.isNull());
+            owner.clear();
+            power.hide();
+            QVERIFY(owner.prepareHomeScreen());
+            power.show();
+            owner.present();
+            art.fill(Qt::blue);
+            QVERIFY(art.save(file));
+            QVERIFY(owner.prepareHomeScreen(true));
+            owner.present();
+            QCOMPARE(pixels(), original);
+            owner.clear();
+            power.hide();
+            QVERIFY(owner.prepareHomeScreen(true));
+            power.show();
+            QVERIFY(pixels() != original);
+            owner.clear();
+        }
         // Every transition from Nickel requests one flash, even from a text-only screen.
         QLabel title(QStringLiteral("My Books"), &window);
         title.adjustSize();
@@ -774,7 +867,8 @@ private slots:
         power.raise();
         for (auto design : { sleep::Design::Seal, sleep::Design::Page }) {
             choose(design);
-            for (const auto &paper : { QColor(Qt::white), QColor(140, 140, 140), QColor(Qt::red) }) {
+            for (const auto &paper :
+                 { QColor(Qt::white), QColor(140, 140, 140), QColor(Qt::red) }) {
                 power.hide();
                 auto palette = window.palette();
                 palette.setColor(QPalette::Window, paper);
@@ -784,11 +878,11 @@ private slots:
                 QVERIFY(owner.prepareHomeScreen());
                 power.show();
                 owner.present();
-                auto *cover = power.findChild<QWidget *>("rrSleepFrame");
+                auto *cover = power.findChild<QWidget *>("sleepFrame");
                 QVERIFY(cover && !cover->grab().isNull());
                 QVERIFY(platform::SleepRefresh::take(window.windowHandle()));
                 owner.present();
-                QCOMPARE(power.findChild<QWidget *>("rrSleepFrame"), cover);
+                QCOMPARE(power.findChild<QWidget *>("sleepFrame"), cover);
                 QVERIFY(!cover->grab().isNull());
                 QVERIFY(!platform::SleepRefresh::take(window.windowHandle()));
                 owner.clear();
@@ -824,14 +918,18 @@ private slots:
         database.setDatabaseName(directory.path() + "/native.sqlite");
         QVERIFY(database.open());
         QSqlQuery query(database);
-        QVERIFY(query.exec(
-                "CREATE TABLE content (ContentID TEXT, ContentType INTEGER, DateLastRead TEXT, "
-                "Title TEXT, Attribution TEXT, ImageId TEXT, ___PercentRead INTEGER, ReadStatus INTEGER)"));
-        QVERIFY(query.exec(
-                "INSERT INTO content VALUES ('book', 6, '2026-11-14', 'Private title', 'Private author', '', 42, 1)"));
+        QVERIFY(pewter::formats::createDatabase(database, pewter::formats::nativeFormat()));
+        QVERIFY(pewter::formats::addContent(database,
+                                            { { "ContentID", "book" },
+                                              { "DateLastRead", "2026-11-14" },
+                                              { "Title", "Private title" },
+                                              { "Attribution", "Private author" },
+                                              { "ImageId", "" },
+                                              { "___PercentRead", 42 },
+                                              { "ReadStatus", 1 } }));
         if (ambiguous)
-            QVERIFY(query.exec(
-                    "INSERT INTO content (ContentID, ContentType, DateLastRead) VALUES ('other', 6, '2026-11-14')"));
+            QVERIFY(pewter::formats::addContent(
+                    database, { { "ContentID", "other" }, { "DateLastRead", "2026-11-14" } }));
         QVERIFY(storage::writeBookState(paths, "book",
                                         { { "book", "book" },
                                           { "percent", 42 },
@@ -845,7 +943,7 @@ private slots:
         window.show();
         nickel::HomeSleepScreen owner(paths, nullptr);
         const auto pixels = [&] {
-            auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+            auto *frame = power.findChild<QWidget *>("sleepFrame");
             if (!frame)
                 return QByteArray();
             const auto image = frame->grab().toImage().convertToFormat(QImage::Format_RGB32);
@@ -943,9 +1041,10 @@ private slots:
             database.setDatabaseName(directory.path() + "/native.sqlite");
             QVERIFY(database.open());
             QSqlQuery query(database);
-            QVERIFY(query.exec(
-                    "CREATE TABLE content (ContentID TEXT, ContentType INTEGER, DateLastRead TEXT)"));
-            QVERIFY(query.exec("INSERT INTO content VALUES ('book', 6, '2026-10-24T09:00:00Z')"));
+            QVERIFY(pewter::formats::createDatabase(database, pewter::formats::nativeFormat()));
+            QVERIFY(pewter::formats::addContent(
+                    database,
+                    { { "ContentID", "book" }, { "DateLastRead", "2026-10-24T09:00:00Z" } }));
             kobalt::sleep::Snapshot snapshot;
             snapshot.image = QImage(100, 200, QImage::Format_RGB32);
             snapshot.image.fill(Qt::gray);
@@ -1019,9 +1118,10 @@ private slots:
             database.setDatabaseName(directory.path() + "/native.sqlite");
             QVERIFY(database.open());
             QSqlQuery query(database);
-            QVERIFY(query.exec(
-                    "CREATE TABLE content (ContentID TEXT, ContentType INTEGER, DateLastRead TEXT)"));
-            QVERIFY(query.exec("INSERT INTO content VALUES ('book', 6, '2026-10-24T09:00:00Z')"));
+            QVERIFY(pewter::formats::createDatabase(database, pewter::formats::nativeFormat()));
+            QVERIFY(pewter::formats::addContent(
+                    database,
+                    { { "ContentID", "book" }, { "DateLastRead", "2026-10-24T09:00:00Z" } }));
             MainWindowView window;
             window.resize(800, 1200);
             AbstractPowerView power(&window);
@@ -1054,7 +1154,7 @@ private slots:
             kobalt::nickel::HomeSleepScreen screen(paths, nullptr);
             screen.prepare(true);
             screen.present();
-            auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+            auto *frame = power.findChild<QWidget *>("sleepFrame");
             QVERIFY(frame);
             QCOMPARE(frame->grab().toImage().convertToFormat(QImage::Format_RGB32),
                      expected(kobalt::reader::SleepStatus::Charging, 67));
@@ -1093,27 +1193,29 @@ private slots:
             screen.clear();
             // A later book invalidates persisted data even without a hook,
             // for example after a database change while Nickel was stopped.
-            QVERIFY(query.exec("INSERT INTO content VALUES ('other', 6, '2026-10-24T09:00:01Z')"));
+            QVERIFY(pewter::formats::addContent(
+                    database,
+                    { { "ContentID", "other" }, { "DateLastRead", "2026-10-24T09:00:01Z" } }));
             screen.prepare(true);
             screen.present();
-            QVERIFY(!power.findChild<QWidget *>("rrSleepFrame"));
+            QVERIFY(!power.findChild<QWidget *>("sleepFrame"));
             QVERIFY(query.exec("DELETE FROM content WHERE ContentID = 'other'"));
             screen.prepare(false);
             screen.present();
-            QVERIFY(!power.findChild<QWidget *>("rrSleepFrame"));
+            QVERIFY(!power.findChild<QWidget *>("sleepFrame"));
             screen.forget();
             screen.finishSave();
             QVERIFY(!QFile::exists(paths.sleepScreen()));
             screen.prepare(true);
             screen.present();
-            QVERIFY(!power.findChild<QWidget *>("rrSleepFrame"));
+            QVERIFY(!power.findChild<QWidget *>("sleepFrame"));
             screen.remember(snapshot, "book");
             // Preparing waits for the background write before it reads the file.
             screen.prepare(true, true);
             QVERIFY(QFile::exists(paths.sleepScreen()));
             power.hide();
             power.show();
-            frame = power.findChild<QWidget *>("rrSleepFrame");
+            frame = power.findChild<QWidget *>("sleepFrame");
             QVERIFY(frame);
             QCOMPARE(frame->grab().toImage().convertToFormat(QImage::Format_RGB32),
                      expected(kobalt::reader::SleepStatus::PoweredOff, 100));
@@ -1121,12 +1223,14 @@ private slots:
             QVERIFY(QFile::remove(paths.sleepScreen()));
             screen.prepare(true);
             screen.present();
-            QVERIFY(power.findChild<QWidget *>("rrSleepFrame"));
-            QVERIFY(query.exec("INSERT INTO content VALUES ('later', 6, '2026-10-24T10:00:00Z')"));
+            QVERIFY(power.findChild<QWidget *>("sleepFrame"));
+            QVERIFY(pewter::formats::addContent(
+                    database,
+                    { { "ContentID", "later" }, { "DateLastRead", "2026-10-24T10:00:00Z" } }));
             screen.clear();
             screen.prepare(true);
             screen.present();
-            QVERIFY(!power.findChild<QWidget *>("rrSleepFrame"));
+            QVERIFY(!power.findChild<QWidget *>("sleepFrame"));
             QVERIFY(query.exec("DELETE FROM content WHERE ContentID = 'later'"));
             // Random changes the status over the cached backdrop. A cached page
             // cannot supply a Custom layer that asks for a different background.
@@ -1143,7 +1247,7 @@ private slots:
                 nickel::HomeSleepScreen restored(paths, nullptr);
                 restored.prepare(true, true);
                 restored.present();
-                auto *image = power.findChild<QWidget *>("rrSleepFrame");
+                auto *image = power.findChild<QWidget *>("sleepFrame");
                 if (mode == sleep::Mode::Plain) {
                     QVERIFY(!image);
                     continue;
@@ -1210,7 +1314,7 @@ private slots:
         QVERIFY(directory.remove());
         power.hide();
         power.show();
-        auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+        auto *frame = power.findChild<QWidget *>("sleepFrame");
         QVERIFY(frame);
         const auto expected = kobalt::reader::sleepScreenImage(
                 snapshot.image, snapshot.progress, snapshot.remaining, dark, 67,
@@ -1233,54 +1337,37 @@ private slots:
         QCOMPARE(kobalt::reader::sleepStatusText(kobalt::reader::SleepStatus::PoweredOff),
                  QString("Powered off"));
         screen.clear();
-        QVERIFY(!power.findChild<QWidget *>("rrSleepFrame"));
+        QVERIFY(!power.findChild<QWidget *>("sleepFrame"));
         power.hide();
         power.show();
-        QVERIFY(!power.findChild<QWidget *>("rrSleepFrame"));
-    }
-
-    void powerOffKeepsPresentedPixels()
-    {
-        QTemporaryDir directory;
-        QVERIFY(directory.isValid());
-        MainWindowView window;
-        window.resize(800, 1200);
-        AbstractPowerView sleeping(&window), poweredOff(&window);
-        sleeping.setGeometry(window.rect());
-        poweredOff.setGeometry(window.rect());
-        poweredOff.hide();
-        window.show();
-        sleeping.show();
-        kobalt::nickel::HomeSleepScreen screen({ directory.path() }, nullptr);
-        QVERIFY(!screen.keepPresentedForPowerOff());
-        kobalt::sleep::Snapshot visible;
-        visible.image = QImage(window.size(), QImage::Format_RGB32);
-        visible.image.fill(QColor(175, 175, 175));
-        visible.orientation = Qt::PortraitOrientation;
-        visible.privateBook = true;
-        QVERIFY(directory.remove());
-        QVERIFY(screen.keepPresentedForPowerOff(visible));
-        sleeping.hide();
-        poweredOff.show();
-        auto *frame = poweredOff.findChild<QWidget *>("rrSleepFrame");
-        QVERIFY(frame);
-        QCOMPARE(frame->grab().toImage().convertToFormat(QImage::Format_RGB32), visible.image);
+        QVERIFY(!power.findChild<QWidget *>("sleepFrame"));
     }
 
     void powerOffKeepsSelectedDesign_data()
     {
         QTest::addColumn<int>("design");
+        QTest::addColumn<bool>("landscape");
         for (auto design : { kobalt::sleep::Design::Seal, kobalt::sleep::Design::Widgets })
-            QTest::newRow(qPrintable(kobalt::sleep::value(design))) << int(design);
+            QTest::newRow(qPrintable(kobalt::sleep::value(design))) << int(design) << false;
+        QTest::newRow("landscape-seal") << int(kobalt::sleep::Design::Seal) << true;
     }
 
     void powerOffKeepsSelectedDesign()
     {
         QFETCH(int, design);
+        QFETCH(bool, landscape);
+        auto *display = QGuiApplication::primaryScreen();
+        const auto original = display->orientation();
+        const auto orient = [display](Qt::ScreenOrientation value) {
+            QWindowSystemInterface::handleScreenOrientationChange(display, value);
+            QWindowSystemInterface::flushWindowSystemEvents();
+        };
+        const auto restore = qScopeGuard([&] { orient(original); });
+        orient(landscape ? Qt::LandscapeOrientation : Qt::PortraitOrientation);
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         MainWindowView window;
-        window.resize(800, 1200);
+        window.resize(landscape ? QSize(1200, 800) : QSize(800, 1200));
         AbstractPowerView power(&window);
         power.setGeometry(window.rect());
         window.show();
@@ -1289,7 +1376,7 @@ private slots:
         kobalt::sleep::Snapshot snapshot;
         snapshot.image = QImage(window.size(), QImage::Format_RGB32);
         snapshot.image.fill(Qt::gray);
-        snapshot.orientation = Qt::PortraitOrientation;
+        snapshot.orientation = display->orientation();
         snapshot.mode = kobalt::sleep::Mode::Cover;
         snapshot.design = kobalt::sleep::Design(design);
         snapshot.details.title = "Coverless shutdown check";
@@ -1298,7 +1385,7 @@ private slots:
         screen.preparePowerOff(snapshot);
         power.hide();
         power.show();
-        auto *frame = power.findChild<QWidget *>("rrSleepFrame");
+        auto *frame = power.findChild<QWidget *>("sleepFrame");
         QVERIFY(frame);
         QCOMPARE(frame->grab().toImage().convertToFormat(QImage::Format_RGB32),
                  kobalt::reader::sleepDesignImage(snapshot.image, snapshot, 67,
@@ -1317,7 +1404,7 @@ private slots:
         QImage image(window.size(), QImage::Format_RGB32);
         image.fill(Qt::white);
         QVERIFY(presentation->presentSleepScreen(image, Qt::PortraitOrientation));
-        auto *frame = power->findChild<QWidget *>("rrSleepFrame");
+        auto *frame = power->findChild<QWidget *>("sleepFrame");
         QVERIFY(frame);
         QVERIFY(frame->testAttribute(Qt::WA_TransparentForMouseEvents));
         QCOMPARE(frame->focusPolicy(), Qt::NoFocus);

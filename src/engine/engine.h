@@ -125,7 +125,8 @@ public:
 
     virtual QString resourceError() const = 0;
     virtual QJsonObject resourceStats() const = 0;
-    virtual bool openPreview(Engine &source, QSize size, QString *error) = 0;
+    virtual bool openPreview(Engine &source, QSize size, QString *error,
+                             const appearance::Patch &fontEdit = {}) = 0;
     virtual bool go(int page) = 0;
     // The page that `delta` page turns from `from` reach. When hiding is enabled,
     // skip other non-linear sections. Returns `from` at either end.
@@ -319,7 +320,8 @@ public:
     virtual bool validMainTextRange(const QString &first, const QString &after,
                                     bool *deferred = nullptr) const = 0;
 
-    virtual QPair<QString, QString> mainTextHints() const { return {}; }
+    // During frame capture, both saved marks can make the publication defaults unnecessary.
+    virtual QPair<QString, QString> mainTextHints(bool /* forFrame */ = false) const { return {}; }
 
     virtual RoughPages roughPages() const = 0;
 
@@ -342,6 +344,14 @@ public:
                                         bool rangeEndpoints = false) const
     {
         return partOfBook() ? QVector<int>{} : bookPages(positions, current, rangeEndpoints);
+    }
+
+    // Exact pages recoverable from a counted spine map without the whole layout.
+    // A start names the first page of its item. An exclusive end names the
+    // last page before its item. Unset or unresolved boundaries return -1.
+    virtual QVector<int> countedSpineBoundaryPages(const QString &, const QString &) const
+    {
+        return {};
     }
 
     // The page count of that layout, or 0 when there is none.
@@ -484,10 +494,10 @@ public:
     virtual QString position() const = 0;
     virtual QString title() const = 0;
     virtual QString author() const = 0;
-    // Decodes the host cover first, then the publication cover, within the
+    // Decodes the embedded or host cover in the requested order, within the
     // requested size and 4 million pixels. Empty means neither is usable.
     virtual QImage coverImage(QSize maximumSize, const QString &preferredPath = {},
-                              QString *usedPath = nullptr) const = 0;
+                              QString *usedPath = nullptr, bool preferEmbedded = false) const = 0;
     virtual QVector<ChapterLink> landmarks() const = 0;
     virtual QString printedPageLabel(const QString &position, bool exclusiveEnd = false,
                                      bool *deferred = nullptr) = 0;
@@ -497,6 +507,14 @@ public:
     virtual QVector<ChapterLink> chapterGraph() const = 0;
     virtual ChapterSelection chapterSelection(const QVector<ChapterLink> &links) const = 0;
     virtual ChapterProgress chapterProgress() const = 0;
+
+    // The displayed chapter keeps its own page geometry. Page labels can use
+    // the prepared whole book before the reader adopts that layout.
+    virtual ChapterProgress chapterPageCount(const std::function<bool()> & = {}) const
+    {
+        return {};
+    }
+
     // The title of the chapter that contains `position`, chosen like the
     // header's chapter. Empty when the book has no usable contents.
     virtual QString chapterTitle(const QString &position) const = 0;

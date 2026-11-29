@@ -142,13 +142,10 @@ namespace about {
 inline constexpr PxMargins margins{ 16, 16, 16, 16 };
 inline constexpr Px logoSize{ 112 }, wordmarkText{ 72 };
 inline constexpr TextPx exitText{ 40 };
-inline constexpr Px gap{ 20 }, textWidth{ 760 }, actionHeight{ 48 };
+inline constexpr Px gap{ 20 }, actionHeight{ 48 };
 // Version, Qt build and commit form one block with tighter lines, between two rules.
-// sectionGap is the extra room outside the rules. The description's line box
-// keeps 5 px more above its capitals than below its descenders, so the button
-// needs 5 px more for the drawn gaps around the description to match.
-inline constexpr Px buildGap{ 6 }, ruleWidth{ 420 }, sectionGap{ 16 }, buttonGap{ 21 };
-inline constexpr TextPx commitText{ 26 };
+inline constexpr Px buildGap{ 6 }, ruleWidth{ 420 }, sectionGap{ 16 };
+inline constexpr TextPx commitText{ 26 }, buildNumberText{ 22 };
 } // namespace about
 
 namespace navigation {
@@ -202,6 +199,8 @@ inline constexpr TextPx labelText{ 30 }, descriptionText{ 25 }, countText{ 28 },
 // A bottom tab centers its icon and label as one group.
 inline constexpr IconPx tabIcon{ 48 };
 inline constexpr Px tabGap{ 10 };
+inline constexpr Px bottomTabHeight{ 118 }, bottomTabGap{ 13 };
+inline constexpr TextPx bottomTabText{ 25 };
 inline constexpr TextPx captionText{ 22 }, numberText{ 22 };
 // The small label above a caption dropdown's value.
 inline constexpr TextPx captionLabelText{ 17 };
@@ -262,7 +261,7 @@ namespace activity {
 inline constexpr Px figureText{ 80 };
 inline constexpr Px barGap{ 40 }, maximumBarWidth{ 96 }, valueGap{ 10 }, labelGap{ 14 };
 inline constexpr Px dayGap{ 6 }, dayPadding{ 10 }, todayOutline{ 5 }, legendSwatch{ 26 };
-inline constexpr Px yearSquare{ 16 }, yearGap{ 3 };
+inline constexpr Px yearInset{ 24 }, yearPadding{ 12 }, yearGap{ 3 };
 inline constexpr Px rowHeight{ 156 }, progressWidth{ 250 }, progressHeight{ 16 };
 inline constexpr Px sessionHeight{ 85 }, chartInset{ 74 };
 inline constexpr Px badgeSize{ 100 }, badgeRule{ 3 };

@@ -41,7 +41,7 @@ PluginsSection::PluginsSection(QWidget *page, QVBoxLayout *rows, QWidget *overla
       makeRow(std::move(makeRow)),
       rows(rows)
 {
-    useOption = makeOption("rrUsePlugins", strings::get("settings.use_plugins"),
+    useOption = makeOption("settingsUsePlugins", strings::get("settings.use_plugins"),
                            strings::get("settings.use_plugins_description"));
     useOption->setChecked(true);
     rows->addWidget(useOption);
@@ -49,16 +49,17 @@ PluginsSection::PluginsSection(QWidget *page, QVBoxLayout *rows, QWidget *overla
         pending.enabled = checked;
         refreshStatuses();
     });
-    firstOption = makeOption("rrPluginAnswersFirst", strings::get("settings.plugin_answers_first"),
-                             strings::get("settings.plugin_answers_first_description"));
+    firstOption =
+            makeOption("settingsPluginAnswersFirst", strings::get("settings.plugin_answers_first"),
+                       strings::get("settings.plugin_answers_first_description"));
     rows->addWidget(firstOption);
     connect(firstOption, &QCheckBox::toggled, this,
             [this](bool checked) { pending.answerFirst = checked; });
-    blockedLabel = note(page, "rrPluginsBlocked");
+    blockedLabel = note(page, "settingsPluginsBlocked");
     blockedLabel->setText(strings::get("settings.plugins_blocked"));
     blockedLabel->hide();
     rows->addWidget(blockedLabel);
-    hint = note(page, "rrPluginsInstallHint");
+    hint = note(page, "settingsPluginsInstallHint");
     hint->setText(strings::get("settings.plugins_install").arg(folderLabel));
     rows->addWidget(hint);
 }
@@ -118,7 +119,7 @@ void PluginsSection::rebuild()
                     if (item.id == id)
                         openDetails(item);
             });
-            row->setObjectName(QStringLiteral("rrPlugin_") + status.id);
+            row->setObjectName(QStringLiteral("settingsPlugin_") + status.id);
             row->setChevron(true);
             rows->insertWidget(index++, row);
             pluginRows.append(row);
@@ -169,7 +170,7 @@ void PluginsSection::openDetails(const PluginStatus &status)
 {
     delete details;
     details = new ui::ModalOverlay(overlayParent);
-    details->setObjectName("rrPluginDetails");
+    details->setObjectName("settingsPluginDetails");
     details->setDimmed(true);
     details->setGeometry(overlayParent->rect());
     details->dismissed = [this] { dismissDialogs(); };
@@ -183,14 +184,15 @@ void PluginsSection::openDetails(const PluginStatus &status)
                                + QLatin1Char('\n'))
                     + folderLabel + QLatin1Char('/') + QFileInfo(status.folder).fileName();
     about = about.isEmpty() ? facts : about + QStringLiteral("\n\n") + facts;
-    card->heading(status.name, about, "rrPluginDetailsTitle", "rrPluginDetailsDescription");
+    card->heading(status.name, about, "settingsPluginDetailsTitle",
+                  "settingsPluginDetailsDescription");
     const int cardWidth = qMin<int>(metrics::notice::cardWidth,
                                     overlayParent->width() - 2 * metrics::notice::sideClearance);
     if (status.state != PluginStatus::DataOnly) {
         auto *enabled =
                 new ui::DescribedOption(strings::get("settings.plugin_enabled"),
                                         strings::get("settings.plugin_enabled_description"), card);
-        enabled->setObjectName("rrPluginEnabled");
+        enabled->setObjectName("settingsPluginEnabled");
         // Styled as the KOSync page styles an option inside a card.
         auto look = enabled->presentation();
         look.indicator = ui::DescribedOption::Indicator::Square;
@@ -213,8 +215,10 @@ void PluginsSection::openDetails(const PluginStatus &status)
         card->rows()->addWidget(enabled);
     }
     auto *remove = ui::makeModalButton(
-            card, { strings::get("settings.plugin_delete_data"), "rrPluginDeleteData" }, false);
-    auto *done = ui::makeModalButton(card, { strings::get("common.done"), "rrPluginDone" }, true);
+            card, { strings::get("settings.plugin_delete_data"), "settingsPluginDeleteData" },
+            false);
+    auto *done =
+            ui::makeModalButton(card, { strings::get("common.done"), "settingsPluginDone" }, true);
     card->adaptiveActions({ remove, done });
     connect(remove, &QPushButton::clicked, this, [this, status] { confirmDelete(status); });
     connect(done, &QPushButton::clicked, this, [this] { dismissDialogs(); });
@@ -235,9 +239,9 @@ void PluginsSection::confirmDelete(const PluginStatus &status)
             { strings::get("settings.plugin_delete_data_warning").arg(status.name),
               strings::get("settings.plugin_delete_data_title"),
               {} },
-            { strings::get("common.cancel"), "rrKeepPluginData" },
-            { strings::get("settings.plugin_delete"), "rrConfirmDeletePluginData" });
-    confirmation->setObjectName("rrPluginDataConfirmation");
+            { strings::get("common.cancel"), "settingsKeepPluginData" },
+            { strings::get("settings.plugin_delete"), "settingsConfirmDeletePluginData" });
+    confirmation->setObjectName("settingsPluginDataConfirmation");
     confirmation->setDimmed(true);
     confirmation->setGeometry(overlayParent->rect());
     // The confirmation replaces the details card until it is answered.
@@ -264,7 +268,7 @@ void PluginsSection::confirmDelete(const PluginStatus &status)
             if (!guard || !guard->details)
                 return;
             if (auto *description =
-                        guard->details->findChild<QLabel *>("rrPluginDetailsDescription"))
+                        guard->details->findChild<QLabel *>("settingsPluginDetailsDescription"))
                 description->setText(
                         ok ? strings::get("settings.plugin_data_deleted")
                            : strings::get("settings.plugin_data_not_deleted").arg(error));

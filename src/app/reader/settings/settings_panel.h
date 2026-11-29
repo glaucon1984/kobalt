@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/api/reader_update.h"
 #include "platform/api/page_animation_support.h"
 #include "platform/api/page_buttons.h"
 #include "ui/controls/buttons.h"
@@ -27,6 +28,10 @@ class AboutPage;
 namespace kobalt::reader {
 class PluginsSection;
 QString fontSectionLabel(FontSection section);
+
+ui::CaptionButton *listAction(QWidget *parent, QBoxLayout *rows, const char *name,
+                              const QString &label, std::function<void()> action,
+                              bool wrap = false);
 
 // The brand-face title of a full-screen settings page. It sits where the
 // word "Settings" sits, so every page title shares one baseline.
@@ -67,8 +72,12 @@ struct SettingsPanelInputs
     QWidget *window = nullptr;
     KeyboardFactory keyboard;
     PageAnimationSupport animationSupport = PageAnimationSupport::Unavailable;
+    bool screenRefreshSupported = false;
+    bool strongPageTurnRefreshSupported = false;
     bool lightSupported = false, warmthSupported = false;
     bool screenBrightness = false;
+    bool colorDisplay = false;
+    ReaderBrand brand = ReaderBrand::Other;
     bool showNativeReaderOptions = true;
     bool debugProgressAvailable = false;
     bool downloadableDictionaries = true;
@@ -80,6 +89,8 @@ struct SettingsPanelInputs
     // The host has a plugin folder; Settings lists plugins only then.
     bool plugins = false;
     QString pluginFolderLabel;
+    CheckForUpdate checkForUpdate;
+    UpdateChannelPreference updateChannel;
 };
 
 // Qt parents own every widget. Reader installs policy callbacks after construction.
@@ -90,6 +101,7 @@ public:
     ~SettingsPanel() override;
     // Called once, before measuring a section, to connect and fill its controls.
     std::function<void(SettingsPage, QWidget *)> pageBuilt;
+    std::function<void(SettingsPage)> tabOpened;
     bool pageIsBuilt(SettingsPage page) const;
     void dismissRestore();
     void dismissStandbyConfirmation();
@@ -125,6 +137,7 @@ public:
     static QString percentageFormatLabel(const QString &format);
     void showRenderingModes(const QString &current, std::function<void(const QString &)> chosen);
     static QString renderingModeLabel(const QString &mode);
+    void showUpdateSettings();
     void showColumns(bool landscape, bool alignChapters, int spacing,
                      std::function<void(bool, bool, int)> chosen);
     static QString columnSpacingLabel(int percent);
@@ -188,10 +201,10 @@ public:
     ui::DescribedOption *publisherPageOption = nullptr, *sideloadedFontsFirstOption = nullptr,
                         *hideTabLabelsOption = nullptr, *saveWordsOption = nullptr;
     ui::CaptionButton *themingButton = nullptr, *presetButton = nullptr, *iconThemeButton = nullptr,
-                      *paletteButton = nullptr;
+                      *iconColorButton = nullptr, *paletteButton = nullptr;
     QString selectedTheme;
     void selectTheme(const QString &theme, const InterfaceStyle &style);
-    enum class ThemeChoice { Preset, Icons, Palette };
+    enum class ThemeChoice { Preset, Icons, IconColor, Palette };
     void showThemeChoices(ThemeChoice kind, const InterfaceStyle &style,
                           std::function<void(const QString &)> chosen);
     ui::DescribedOption *wifiPowerSaverOption = nullptr;
@@ -243,8 +256,8 @@ public:
                       *navigationBarButton = nullptr, *tappableLinksButton = nullptr,
                       *annotationInteractionButton = nullptr, *chapterGroupsButton = nullptr;
     ui::DescribedOption *bionicOption = nullptr;
-    ui::CaptionButton *refreshButton = nullptr, *resetDefaults = nullptr, *resetPresets = nullptr,
-                      *resetBook = nullptr;
+    ui::CaptionButton *refreshButton = nullptr, *refreshStrengthButton = nullptr;
+    ui::CaptionButton *resetDefaults = nullptr, *resetPresets = nullptr, *resetBook = nullptr;
     QPushButton *openAcknowledgments = nullptr, *debugProgress = nullptr;
     DictionariesPage *dictionaries = nullptr;
     KosyncPage *kosync = nullptr;
@@ -319,6 +332,7 @@ private:
     QVector<QRect> pageRows() const;
     bool repaginateQueued = false;
     int optionPage = 0, pageHeight = 0;
+    int returnOptionPage = 0;
     void showOptionsPage(int page);
     void fitRail(int availableHeight = 0);
     AboutPage *aboutPage = nullptr;

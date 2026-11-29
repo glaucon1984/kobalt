@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <cmath>
+#include <memory>
 #include "lvtypes.h"
 #include "lvplatform.h"
 #include "lvfnt.h"
@@ -44,26 +45,8 @@ extern "C" {
 
 struct LVFontGlyphCacheItem;
 
-union GlyphCacheItemData {
-	lChar32 ch;
-#if USE_HARFBUZZ==1
-	lUInt32 gindex;
-#endif
-};
-
-#if USE_GLYPHCACHE_HASHTABLE == 1
-inline lUInt32 getHash(GlyphCacheItemData data)
-{
-    return getHash(*((lUInt32*)&data));
-}
-
-// Note: this may cause some issue when building on Win32 (or anywhere lChar32
-// is not 32bits), see https://github.com/buggins/coolreader/pull/117
-inline bool operator==(GlyphCacheItemData data1, GlyphCacheItemData data2)
-{
-    return (*((lUInt32*)&data1)) == (*((lUInt32*)&data2));
-}
-#endif
+// Blaze: both character codes and shaped glyph IDs are 32-bit lookup keys.
+using GlyphCacheItemData = lUInt32;
 
 class LVFontGlobalGlyphCache
 {
@@ -98,17 +81,18 @@ private:
 #if USE_GLYPHCACHE_HASHTABLE == 1
     LVHashTable<GlyphCacheItemData, struct LVFontGlyphCacheItem*> hashTable;
 #else
-    LVFontGlyphCacheItem * head;
-    LVFontGlyphCacheItem * tail;
+    // Reuse the glyphs' local list links for short chains within each bucket.
+    LVFontGlyphCacheItem * buckets[32] = {};
+    LVFontGlyphCacheItem *& bucket(lUInt32 key) {
+        return buckets[(key ^ (key >> 16)) & 31];
+    }
 #endif
     //int size;
 public:
     LVFontLocalGlyphCache( LVFontGlobalGlyphCache * globalCache )
-    : global_cache(globalCache),
+    : global_cache(globalCache)
 #if USE_GLYPHCACHE_HASHTABLE == 1
-    hashTable(GLYPHCACHE_TABLE_SZ)
-#else
-    head(NULL), tail(NULL)
+    , hashTable(GLYPHCACHE_TABLE_SZ)
 #endif
     {}
     ~LVFontLocalGlyphCache()
@@ -158,7 +142,7 @@ struct LVFontGlyphCacheItem
         LVFontGlyphCacheItem * item = (LVFontGlyphCacheItem *)malloc( offsetof(LVFontGlyphCacheItem, bmp)
                                                                         + (pitch * h) );
 	if (item) {
-	    item->data.ch = ch;
+	    item->data = ch;
 	    item->bmp_width = (lUInt16)w;
 	    item->bmp_height = (lUInt16)h;
 	    item->bmp_pitch = (lUInt16)pitch;
@@ -181,7 +165,7 @@ struct LVFontGlyphCacheItem
         LVFontGlyphCacheItem * item = (LVFontGlyphCacheItem *)malloc( offsetof(LVFontGlyphCacheItem, bmp)
                                                                         + (pitch * h) );
         if (item) {
-            item->data.gindex = glyph_index;
+            item->data = glyph_index;
             item->bmp_width = (lUInt16) w;
             item->bmp_height = (lUInt16) h;
             item->bmp_pitch = (lUInt16) pitch;
@@ -753,6 +737,17 @@ public:
     bool deserialize(SerialBuf & buf);
 };
 
+struct FT_FaceRec_;
+struct LVFontFace;
+
+class ldomDocument;
+
+struct LVFontStyleContext {
+    const ldomDocument* document;
+    int fallbackWeight;
+    bool usedFallbackWeight = false;
+};
+
 /// font manager interface class
 class LVFontManager
 {
@@ -771,7 +766,8 @@ public:
     /// returns most similar font
     virtual LVFontRef GetFont(int size, int weight, bool italic, css_font_family_t family, lString8 typeface,
                                 int features=0, int documentId = -1, bool useBias=false,
-                                const LVFontVariations* variations=NULL, int docFragmentIdx = -1) = 0;
+                                const LVFontVariations* variations=NULL, int docFragmentIdx = -1,
+                                LVFontStyleContext* styleContext = nullptr) = 0;
 
     /// return available font weight values
     virtual void GetAvailableFontWeights(LVArray<int>& weights, lString8 typeface) = 0;
@@ -790,6 +786,10 @@ public:
     }
     /// registers font by name
     virtual bool RegisterFont( lString8 name ) = 0;
+    /// Inspect a borrowed single-face file for later registration in host order.
+    /// An empty result requests normal file registration (including collections).
+    virtual std::shared_ptr<const LVFontFace> InspectOpenFont(lString8 /*name*/, FT_FaceRec_* /*face*/) { return {}; }
+    virtual bool RegisterInspectedFont(const LVFontFace& /*face*/) { return false; }
     /// Registers known static face metadata without opening the font file.
     /// The face has no variable axes, math, emoji or small-cap capabilities.
     /// Its file is opened only when a font instance is requested.
@@ -810,6 +810,8 @@ public:
     virtual int GetFontCount() = 0;
     /// get hash of installed fonts and fallback font
     virtual lUInt32 GetFontListHash(int /*documentId*/) { return 0; }
+    // Blaze: call before registering files from a temporary content-addressed directory.
+    virtual void SetContentAddressedFontDirectory(lString8 /*directory*/) {}
     /// clear glyph cache
     virtual void clearGlyphCache() { }
 

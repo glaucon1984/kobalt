@@ -4,6 +4,7 @@
 #include "support/percentage_text.h"
 
 #include <QJsonArray>
+#include <utility>
 
 namespace kobalt::headerfooter {
 QString pageTotal(int pages, bool estimated)
@@ -75,6 +76,12 @@ QString timeLeft(qint64 milliseconds, bool learningPace, bool approximate)
 QString calculating()
 {
     return strings::get("header_footer.calculating");
+}
+
+QString pagesLeft(int count, bool useScreens, bool estimated = false)
+{
+    return strings::get("header_footer.pages_left")
+            .arg(pageTotal(count, estimated), remainingScreenUnit(count, useScreens));
 }
 
 // A percent that is known, or nothing.
@@ -165,12 +172,25 @@ bool Layout::footer() const
     return footerEnabled && anything(*this, 3);
 }
 
+SlotOptions Layout::slotOptions(int slot) const
+{
+    return { uppercase[slot], alignToMargin[slot], greyscale[slot] };
+}
+
+void Layout::setSlotOptions(int slot, SlotOptions options)
+{
+    uppercase[slot] = options.uppercase;
+    alignToMargin[slot] = slot % 3 != 1 && options.alignToMargin;
+    greyscale[slot] = options.greyscale;
+}
+
 bool Layout::operator==(const Layout &other) const
 {
     return slotFields == other.slotFields && headerSize == other.headerSize
             && stripPadding == other.stripPadding && footerSize == other.footerSize
             && headerEnabled == other.headerEnabled && footerEnabled == other.footerEnabled
-            && uppercase == other.uppercase && progressBar == other.progressBar
+            && uppercase == other.uppercase && alignToMargin == other.alignToMargin
+            && greyscale == other.greyscale && progressBar == other.progressBar
             && progressBarTop == other.progressBarTop && progressTicks == other.progressTicks;
 }
 
@@ -250,6 +270,8 @@ QString fieldValue(Field field)
         return QStringLiteral("book_page");
     case Field::ChapterPagesLeft:
         return QStringLiteral("chapter_pages_left");
+    case Field::BookPagesLeft:
+        return QStringLiteral("book_pages_left");
     case Field::ChapterAndPage:
         return QStringLiteral("chapter_and_page");
     case Field::TitleAndPage:
@@ -306,6 +328,13 @@ QJsonObject toJson(const Layout &layout)
     for (const bool value : layout.uppercase)
         uppercase.append(value);
     object["uppercase"] = uppercase;
+    for (const auto &entry : { std::make_pair("align_to_margin", &layout.alignToMargin),
+                               std::make_pair("greyscale", &layout.greyscale) }) {
+        QJsonArray flags;
+        for (bool value : *entry.second)
+            flags.append(value);
+        object[entry.first] = flags;
+    }
     object["progress_bar"] = layout.progressBar;
     // Optional. Older builds ignore it and draw the bar at the bottom.
     object["progress_bar_position"] = QString::fromLatin1(layout.progressBarTop ? "top" : "bottom");
@@ -334,6 +363,16 @@ Layout fromJson(const QJsonObject &object, const Layout &fallback)
         for (int slot = 0; slot < slotCount && slot < uppercase.toArray().size(); ++slot)
             if (uppercase.toArray().at(slot).isBool())
                 layout.uppercase[slot] = uppercase.toArray().at(slot).toBool();
+    const auto alignToMargin = object.value("align_to_margin").toArray();
+    const auto greyscale = object.value("greyscale").toArray();
+    for (int slot = 0; slot < slotCount; ++slot) {
+        auto options = layout.slotOptions(slot);
+        if (slot < alignToMargin.size())
+            options.alignToMargin = alignToMargin.at(slot).toBool(options.alignToMargin);
+        if (slot < greyscale.size())
+            options.greyscale = greyscale.at(slot).toBool(options.greyscale);
+        layout.setSlotOptions(slot, options);
+    }
     layout.progressBar = object.value("progress_bar").toBool(fallback.progressBar);
     const auto position = object.value("progress_bar_position").toString();
     if (position == "top" || position == "bottom")
@@ -449,7 +488,7 @@ Content content(Field field, const Values &values, bool uppercase)
         result.text = values.chapter;
         break;
     case Field::ChapterPage:
-        result.text = values.percentTenths >= 0
+        result.text = values.percentTenths >= 0 || values.chapterPagesPending
                 ? calculating()
                 : pageFraction(values.chapterPage, values.chapterPages,
                                values.chapterPagesEstimated, values.useScreens);
@@ -460,19 +499,25 @@ Content content(Field field, const Values &values, bool uppercase)
                 : pageFraction(values.page, values.pages, values.pagesEstimated, values.useScreens);
         break;
     case Field::ChapterPagesLeft:
-        if (values.percentTenths >= 0) {
+        if (values.percentTenths >= 0 || values.chapterPagesPending) {
             result.text = calculating();
         } else if (values.chapterPages > 0) {
             // The current page is still to be read, as in Stats: the last page shows 1.
             const int left = qMax(1, values.chapterPages - values.chapterPage + 1);
-            result.text = strings::get("header_footer.pages_left")
-                                  .arg(left)
-                                  .arg(remainingScreenUnit(left, values.useScreens));
+            result.text = pagesLeft(left, values.useScreens);
+        }
+        break;
+    case Field::BookPagesLeft:
+        if (values.percentTenths >= 0) {
+            result.text = calculating();
+        } else if (values.pages > 0) {
+            const int left = qMax(0, values.pages - qMax(1, values.page) + 1);
+            result.text = pagesLeft(left, values.useScreens, values.pagesEstimated);
         }
         break;
     case Field::ChapterAndPage:
         result.chapterTitle = values.chapter;
-        result.chapterPosition = values.percentTenths >= 0
+        result.chapterPosition = values.percentTenths >= 0 || values.chapterPagesPending
                 ? calculating()
                 : pageOf(values.chapterPage, values.chapterPages, values.chapterPagesEstimated,
                          values.useScreens);
@@ -513,9 +558,11 @@ Content content(Field field, const Values &values, bool uppercase)
                 timeLeft(values.bookMilliseconds, values.learningPace, values.approximateTime);
         break;
     case Field::ChapterPercent:
-        result.text = values.percentTenths >= 0
-                ? percent(values.chapterPercentTenths, values.decimalPercentages)
-                : percentDone(values.chapterPage, values.chapterPages, values.decimalPercentages);
+        if (!values.chapterPagesPending)
+            result.text = values.percentTenths >= 0
+                    ? percent(values.chapterPercentTenths, values.decimalPercentages)
+                    : percentDone(values.chapterPage, values.chapterPages,
+                                  values.decimalPercentages);
         break;
     case Field::BookPercent:
         result.text = values.percentTenths >= 0
@@ -575,6 +622,9 @@ QString fieldLabel(Field field, bool useScreens)
     case Field::ChapterPagesLeft:
         return strings::get(useScreens ? "header_footer.field.chapter_screens_left"
                                        : "header_footer.field.chapter_pages_left");
+    case Field::BookPagesLeft:
+        return strings::get(useScreens ? "header_footer.field.book_screens_left"
+                                       : "header_footer.field.book_pages_left");
     case Field::ChapterAndPage:
         return strings::get(useScreens ? "header_footer.field.chapter_and_screen"
                                        : "header_footer.field.chapter_and_page");

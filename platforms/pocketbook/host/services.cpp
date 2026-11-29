@@ -72,6 +72,9 @@ public:
     int warmthStep() const override {
         return 1;
     }
+    bool hasFineWarmthAdjustment() const override {
+        return true;
+    }
     bool hasAutomaticBrightness() const override {
         return pocketbook::hasAutomaticBrightness();
     }

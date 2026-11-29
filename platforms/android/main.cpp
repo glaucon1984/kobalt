@@ -3,6 +3,7 @@
 #include "app/reader/views/annotation_exporter.h"
 #include "platforms/standalone/reader.h"
 #include "platforms/standalone/start_screen.h"
+#include "ui/style/scale.h"
 #include "services.h"
 #include "runtime.h"
 #include "platforms/standalone/canvas.h"
@@ -32,6 +33,7 @@
 #include <QFontDatabase>
 #include <QPushButton>
 #include <QSettings>
+#include "app/library/library_view.h"
 #include <QJniObject>
 #include <QScopedValueRollback>
 #include <QStackedLayout>
@@ -90,6 +92,7 @@ public:
         layout->setContentsMargins(0, 0, 0, 0);
         const auto services = android::readerHostServices();
         start = new standalone::StartScreen(services.presentation, store, services.textScale);
+        start->setUpdates(services.checkForUpdate);
         start->setLibrarySystemBarBorders(true);
         // A book picked while the library is shown joins it; see openBook.
         connect(start, &standalone::StartScreen::libraryOpenRequested, this,
@@ -140,17 +143,25 @@ public:
         canvas->viewportResized = [this] { sizeCanvas(); };
         libraryHandoff.setInterval(16);
         connect(&libraryHandoff, &QTimer::timeout, this, [this] {
-            if (!android::libraryGeometryReady()
-                || !standalone::contentFitsSurface(*this, android::libraryContentSize()))
+            const bool geometryReady = android::libraryGeometryReady()
+                    && standalone::contentFitsSurface(*this, android::libraryContentSize());
+            const auto size = contentsRect().size();
+            const auto step = standalone::libraryHandoffStep(geometryReady, libraryWait.elapsed(),
+                                                             size, libraryPreparedSize);
+            if (step == standalone::LibraryHandoffStep::Wait)
                 return;
-            // Lay out the hidden Library at its final size. Leave its queued
-            // layout and proxy updates one event-loop pass before revealing it.
-            if (libraryPreparedSize != contentsRect().size()) {
+            if (libraryPreparedSize != size) {
                 start->setGeometry(contentsRect());
                 start->libraryCanvas()->fitContent();
-                libraryPreparedSize = contentsRect().size();
-                return;
+                libraryPreparedSize = size;
             }
+            // Allow a pass for queued layout and proxy updates when the insets
+            // are ready. At the deadline, reveal using the current geometry.
+            if (step == standalone::LibraryHandoffStep::Prepare)
+                return;
+            if (!geometryReady)
+                qWarning()
+                        << "Kobalt library insets did not settle; returning with current geometry";
             layout->setCurrentWidget(start);
             layout->activate();
             libraryRefresh->requestClean();
@@ -236,17 +247,23 @@ public:
                 });
         canvas->cancelGesture = [this] {
             if (auto *reader = controller.window())
-                if (auto *page = static_cast<ReadingPage *>(reader->findChild<QWidget *>("rrPage")))
+                if (auto *page =
+                            static_cast<ReadingPage *>(reader->findChild<QWidget *>("readingPage")))
                     page->cancelHold();
         };
         connect(qApp, &QCoreApplication::aboutToQuit, this,
                 [] { android::setPageButtonsAvailable(false); });
         connect(qApp, &QGuiApplication::applicationStateChanged, this,
-                [this](Qt::ApplicationState state) {
+                [this, textScale = services.textScale](Qt::ApplicationState state) {
                     // The system font size can change in Settings while Kobalt is in the background.
                     if (state == Qt::ApplicationActive && layout->currentWidget() == start
                         && start->libraryShown())
                         start->applyTextSize();
+                    // An open book gets a new reader window with the new size.
+                    if (state == Qt::ApplicationActive && layout->currentWidget() == canvas
+                        && controller.window() && textScale
+                        && ui::largeTextScale(textScale()) != ui::textScale())
+                        controller.reload(pixels());
                     syncPageButtons();
                     if (state != Qt::ApplicationActive && controller.window())
                         controller.window()->checkpoint();
@@ -264,9 +281,6 @@ public:
             canvas->setContent(reader);
             setPalette(reader->palette());
             sizeCanvas();
-            if (!android::refreshAvailable())
-                if (auto *control = reader->findChild<QWidget *>("rrScreenRefresh"))
-                    control->hide();
             reader->show();
             surfaceHandoff.present(true);
             setUpdatesEnabled(true);
@@ -304,6 +318,7 @@ public:
             if (!failedOpening)
                 start->showLibrary();
             libraryPreparedSize = {};
+            libraryWait.start();
             libraryHandoff.start();
         });
         QTimer::singleShot(0, this, [this] {
@@ -333,6 +348,7 @@ private:
     standalone::SurfaceHandoff surfaceHandoff{ *this };
     android::CanvasRefresh *libraryRefresh = nullptr;
     QTimer libraryHandoff;
+    QElapsedTimer libraryWait;
     QSize libraryPreparedSize;
     // The activity's bounds and its system-bar, cutout and corner insets.
     // While reading, the reader draws paper under the top and bottom bands and
@@ -372,8 +388,9 @@ private:
 
     static bool submitRefresh(const android::RefreshFrame &frame)
     {
-        return android::prepareRefreshRegions(frame.screenPixels - frame.textPixels,
-                                              frame.textPixels, frame.clean);
+        return android::prepareRefreshRegions(frame.screenPixels - frame.textPixels
+                                                      - frame.strongPixels,
+                                              frame.textPixels, frame.strongPixels, frame.clean);
     }
 
     QTimer openingHandoff;
@@ -486,6 +503,7 @@ private:
         failedOpening = false;
         android::setPageButtonsAvailable(false);
         openingHandoff.stop();
+        libraryHandoff.stop();
         // Keep the cached cover already shown while the Library copy was prepared.
         if (!openingPrepared)
             showOpening(openedKey);
@@ -581,16 +599,15 @@ private:
 int main(int argc, char **argv)
 {
     FontCopies copies;
-    // BOOX attaches refresh metadata to Surface buffers. Qt otherwise uses
-    // a TextureView when the embedded library creates another Qt window first.
+    // BOOX attaches refresh metadata to Surface buffers. Elsewhere, use
+    // TextureViews from the first window so Android can tint the reader layers.
     const auto onyx = [](const char *field) {
         return QJniObject::getStaticObjectField("android/os/Build", field, "Ljava/lang/String;")
                        .toString()
                        .compare(QStringLiteral("ONYX"), Qt::CaseInsensitive)
                 == 0;
     };
-    if (onyx("MANUFACTURER") || onyx("BRAND"))
-        qputenv("QT_ANDROID_SURFACE_CONTAINER_TYPE", "0");
+    qputenv("QT_ANDROID_SURFACE_CONTAINER_TYPE", onyx("MANUFACTURER") || onyx("BRAND") ? "0" : "1");
     QApplication app(argc, argv);
     app.setApplicationName("Kobalt");
     app.setOrganizationName("Kobalt");

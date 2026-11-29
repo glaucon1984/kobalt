@@ -10,10 +10,12 @@ The reader's return control combines the arrow and optically centered title in o
 ## Reading menu and Navigate
 
 - The reading menu has Chapters, Navigate, Text, Layout, Light and Stats tabs. Search is in the top toolbar.
-- Navigate shows the current page and its neighbors above the book-position bar. Tapping outside the thumbnails keeps them visible. When Default menu style is Default, tapping Navigate again closes the Navigate view and leaves the basic reading menu open. Tapping the middle thumbnail opens that page and closes the controls. Selecting another tab leaves Navigate.
-- Controls > Reading menu > Default menu style chooses Default, Navigate Mode or Stats Mode.
-  - Default opens the basic reading menu. Navigate Mode and Stats Mode hide their matching tab and show that view whenever the basic reading menu opens, including after closing Settings. Selecting another tab temporarily replaces the default view.
+- Navigate shows the current page and its neighbors above the book-position bar. Tapping outside the thumbnails keeps them visible. In Minimal and Standard, tapping Navigate again closes the Navigate view and leaves the reading menu open. Tapping the middle thumbnail opens that page and closes the controls. Selecting another tab leaves Navigate.
+- Controls > Reading menu > Default menu style lists Minimal (default), Standard, Navigate Mode and Stats Mode, in that order.
+  - Minimal keeps the toolbar, tabs and available reading actions. Standard adds the book progress panel.
+  - Navigate Mode and Stats Mode hide their matching tab and show that view whenever the reading menu opens, including after closing Settings. Selecting another tab temporarily replaces the default view.
   - Explicit thumbnail or pinned-Stats choices from older profiles carry over to this setting.
+- The Standard reading menu shows the current book page, chapter and progress above the tabs. Available reading actions are centered together above the full-width progress track. Chapter breaks mark the track when the book has been paginated. A heavy rule separates the panel from the reading area. Opening another panel hides book progress. To turn it off, check Reading menu progress under Settings > System > Hidden features.
 - Dots mark chapter starts. Minus and plus sit beside the whole-book map and zoom the detailed scrubber out and in around the current or previewed page.
 - Zoom uses 1×, 2×, 4×, 8×, 16×, 24× and 36× steps. A step is available only when its range contains at least 60 pages. Books with fewer than 120 laid-out pages show only the detailed scrubber. At 120 pages, 2× zoom covers 60 pages.
 - Books with more than 1,000 laid-out pages start at the first zoom step that shows at most 1,000 pages, usually between 500 and 1,000.
@@ -26,16 +28,16 @@ The reader's return control combines the arrow and optically centered title in o
 
 - Previous and Next sit beside the detailed scrubber, below the map and its zoom controls.
   - Double chevrons preview the previous or next chapter by default. Settings > Controls > Navigate panel > Button action switches between Page jumps and Chapter jumps. Page jumps use single chevrons. Navigate always shows page thumbnails and its navigation controls.
-  - Default menu style chooses whether Navigate opens with the reading menu; Default leaves it closed until you select the Navigate tab. These settings are saved for all books.
+  - Navigate Mode opens Navigate with the reading menu. In Minimal and Standard, select the Navigate tab to open it. These settings are saved for all books.
 
 - The page number, total page count and chapter title appear in a paper-colored strip at the top of the navigation panel, in smaller uppercase monospace.
   - With publisher page numbers enabled, the strip shows the publisher’s label without a layout total. Layout positions use “Screen”, and the chapter countdown uses “screens remaining”.
   - The disclosure cell uses the same background. Only the panel’s top edge has a heavy rule; thin rules separate the caption, map, detailed scrubber and tabs. During a preview they describe the selected page.
   - Highlight links and Return to page use buttons centered above that strip. Each button fits its icon and label in a compact row.
+  - On phones, a label that runs out of room uses Highlight or Page with the destination number. Layout positions use Screen when publisher page numbers are enabled.
   - The Return button adds a plain X with a taller touch target and a hairline separator to discard the return destination. Labels use optical alignment with their icons. Hairlines also separate the map’s zoom buttons from its track.
   - Both buttons have complete borders and a small gap below them, with or without the scrubber. Moving one page in the timeline reuses the overlapping thumbnails and loads only the newly exposed page. The thumbnails update together after that load.
   - The timeline uses an opaque paper background, white in light mode and black in dark mode, so book text does not show behind the cards. Bookmarked pages show the same ribbon shape as the reading page, including in the side thumbnails.
-  - The top toolbar never shows a page counter.
 
 - Dragging the main scrubber right moves forward through its visible page range.
   - The preview uses up to 90% of the available height and keeps the page proportions. Thumbnails include saved highlights with the same colors and overlap order as the reading page. The preview renders the selected page over an opaque paper background.
@@ -61,6 +63,7 @@ The reader's return control combines the arrow and optically centered title in o
   - Appearance changes finish applying before the panel closes. Panel switches and taps that hide all controls keep their separate refresh policy.
 
 - Reader buttons keep their keyboard focus behavior without drawing a native focus frame.
+  - Bottom tab labels use the monospace typeface selected in Theming.
   - A held bottom tab uses the same continuous fill as a selected tab. Pressing or cancelling a tab repaints only that tab and its adjoining rule, without refreshing the whole navigation bar.
   - In the light theme on MediaTek Kobo displays, the tabs keep partial refresh when a panel opens, so an unchanged selected tab does not receive a full flashing refresh.
 
@@ -81,7 +84,7 @@ The reader's return control combines the arrow and optically centered title in o
 - The interface is designed for 300 ppi screens, such as the Clara and Libra, and scales to the screen's density, so controls and text have the same physical size on every device.
   - Kobalt reads the density from the device name that the firmware exports in `PRODUCT`, as Kobo's own display plugin does: 212 ppi for the Nia and Aura, 227 for the Elipsa models and 265 for the Aura HD and H2O.
   - For an unknown device it uses the density that Qt reports, and otherwise 300. It logs the result as a `ui-density` event. Thin control borders and dividers use two pixels at 300 ppi and one pixel at the Nia's 212 ppi.
-  - Heavy panel separators keep their own thickness. The Light panel marks brightness at 10% intervals while retaining 1% adjustment. Warmth uses evenly spaced 10% stops for both dragging and the step buttons. Kobalt converts those percentages to Nickel's native temperature range.
+  - Heavy panel separators keep their own thickness. The Light panel marks brightness at 10% intervals while retaining 1% adjustment. Hardware warmth uses evenly spaced 10% stops for both dragging and the step buttons. Kobalt converts those percentages to Nickel's native temperature range. Android software warmth uses 1% adjustment.
   - Native rounding is accepted and the controls retain their size during adjustment.
 
 ## Loading screen
@@ -189,11 +192,11 @@ The reader's return control combines the arrow and optically centered title in o
   - The tabs keep their size and place, so the tapped tab does not move. Gray dividers close the group at both ends, and paper covers the page beside it, so no book text shows next to the tabs.
   - Opening either view, closing it with its tab and returning from Settings to the Zen menu each update the screen once.
 
-- In Zen Mode, Settings shows one short page instead of the section tabs.
-  - A ZEN caption sits at the right of the Settings heading. Display holds Dark mode, which applies at once, as on the Display tab.
+- Zen settings use the full width. On short screens, Previous and Next page through the options.
+  - A ZEN caption sits at the right of the Settings heading. Dark Mode has the same label, description and moon icon as on the Display tab. It applies at once.
   - On a device with a frontlight, Light appears when the edge swipes for light are off, because Zen Mode has no other light control. Light closes Settings and opens the Light panel.
   - Sync holds Sync now, with the last sync time as its description, and Automatic sync with its schedule. It appears only when a KOSync account is signed in, KOSync is not hidden and the open book can use KOSync.
-  - About Kobalt shows the version as its description and opens the About page with a back cell. All other settings stay hidden until you leave Zen Mode. Turning Zen Mode on stays on the Display tab.
+  - About Kobalt shows the version as its description and opens the About page. Back returns to the Zen settings page where you opened About. All other settings stay hidden until you leave Zen Mode. Turning Zen Mode on stays on the Display tab.
 
 - To leave Zen Mode, hold Hold to leave Zen Mode.
   - The button inverts and fills three steps, one every half second. Each step updates only the button, so the screen shows no animation. Letting go early clears the steps and keeps Zen Mode.
@@ -213,15 +216,16 @@ The reader's return control combines the arrow and optically centered title in o
     - Nothing.
     - The book title and the author.
     - The chapter.
-    - The page in the chapter, the pages left in it, the percent of the chapter read and the chapter with its page (such as Chapter 1 · 5 of 33).
+    - The page in the chapter, the pages left in the chapter, the pages left in the book, the percent of the chapter read and the chapter with its page (such as Chapter 1 · 5 of 33).
     - The page in the book, the percent of the book read and the title with the book page.
     - The time, the battery with its percentage, the battery percentage only and the battery.
     - Battery warning and the time left in the chapter and in the book. Each has a description below its name.
     - Page turn time, Chapter load time and Book status in debug mode.
   - Without debug mode the list offers one of these only when the slot shows it. A layout that has them keeps them; see [Settings](settings.md).
 
-- Battery warning shows the battery and its percentage only below 20%.
+- Battery warning shows the battery and its percentage only below 20% while reading. When no warning is active, the customization preview and field picker show a dimmed sample battery at 15%.
 - Percentages count the page being read, so the last page reads 100%. A page count on its own reads 5 / 33 with half-width spaces around the slash, in the strips, the preview and the field list.
+- Pages left in book counts the current page and uses the same main-text total as Page in book. Back matter shows zero. An estimate has a ~ until the exact count is ready. With publisher page numbers enabled, the field counts screens.
 - The combined chapter and page field keeps the page count visible when its title is too long. Only the chapter title ends with an ellipsis. If no title fits beside the count, the field shows the count alone.
 
 - Time left uses the same estimate as Stats.
@@ -247,7 +251,9 @@ The reader's return control combines the arrow and optically centered title in o
 
 - With the Hybrid rendering engine, the page fields show Calculating… while the book has no page numbers, for example just after it opens or after a text change.
   - They then show the estimate as soon as every chapter is measured, marked with ~ before the total, and the exact count once the whole book is laid out.
-  - Both appear without a page turn, and the header and footer refresh only for those two steps. The percentage fields always show a percentage.
+  - Page in book uses the main-text boundaries from the same layout as the exact page count. When a book reopens, its saved total can be exact while a custom main-text boundary still needs layout. The main-text total keeps its ~ until the reader can place both boundaries.
+  - Both counts appear without a page turn, and the header and footer refresh only for those two steps. The book percentage stays visible.
+  - Chapter page fields keep showing Calculating… if the estimate cannot identify the complete chapter. This can happen when a chapter spans several files inside the EPUB or when a file contains several chapters.
 
 - Customize header and footer fills the space below the reader status bar. The font button beside Close selects the typeface for both strips and saves the same preference as Settings. Close returns to Layout. The desktop preview toolbar remains available.
 
@@ -256,6 +262,8 @@ The reader's return control combines the arrow and optically centered title in o
   - Short screens page between complete rows so preset names, slot targets and sizing controls keep their height. The selected miniature has a heavy border and an inverted name; a held miniature already looks selected. Choosing one applies it at once.
 
 - Tap a slot in the full-width preview to change what it shows. This updates the Custom preset for every book that uses it. Turning off a header or footer hides its slots and keeps their assignments. Turn it back on to edit them.
+
+- The wrench in the field picker opens Slot Options. The preview uses the book title and updates when you toggle Uppercase or Greyscale. Greyscale lowers the contrast of a slot’s text and icons. Align to margin moves a left or right slot to the book’s text margin. On short screens, the preview and options can span several pages.
 
 - The preview uses the selected typeface, size and alignment. Shaded bands show the space each strip takes, with dotted lines where the page text begins and ends. The preview keeps the same height as you adjust the strips.
 

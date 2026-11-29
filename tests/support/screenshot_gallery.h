@@ -33,7 +33,7 @@ inline QString screenshotGroup(const QString &scene)
     if (scene.startsWith("beautifier-"))
         return "Typography";
     if (scene.startsWith("page-turn-") || scene.startsWith("settings") || scene == "about"
-        || scene == "acknowledgments" || scene.startsWith("license"))
+        || scene == "acknowledgments" || scene.startsWith("license") || scene.startsWith("update"))
         return "Settings and About";
     if (scene.startsWith("annotation") || scene.startsWith("quick-annotation")
         || scene == "annotating" || scene.startsWith("bookmark")
@@ -89,6 +89,10 @@ inline QMap<QString, QString> makeScreenshotTitles()
 {
     QMap<QString, QString> titles{
         { "about", "About Kobalt" },
+        { "updates", "Manage updates" },
+        { "update-channel", "Update channel" },
+        { "update-schedule", "Automatic update checks" },
+        { "update-current", "Update check: latest version" },
         { "viewport-transition", "Page layout placeholders" },
         { "shutdown-notice", "Shutting down" },
         { "interface-font-limit", "Main typeface: font too large" },
@@ -191,6 +195,8 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "dictionaries", "Manage dictionaries" },
         { "dictionary-choices", "Choose a dictionary" },
         { "dictionary-definition", "Dictionary definition" },
+        { "dictionary-highlighted-word", "Word selected in a dictionary definition" },
+        { "dictionary-nested-definition", "Nested dictionary definition" },
         { "dictionary-definition-page-2", "Dictionary definition · Page 2" },
         { "dictionary-plugin-choice", "Plugin choice" },
         { "dictionary-plugin-card", "Plugin card" },
@@ -209,8 +215,10 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "bookmark-added-feedback-preview", "Preview: bookmark added from the menu" },
         { "bookmark-pinned-feedback-preview", "Preview: bookmark pinned from its row menu" },
         { "words", "Words saved from this book" },
+        { "words-large-labels", "Words from this book with larger labels" },
         { "word-page", "A saved word in context" },
         { "all-words", "My Words from every book" },
+        { "all-words-large-labels", "My Words from every book with larger labels" },
         { "word-other-book", "A saved word from another book" },
         { "embedded-fonts", "Publisher font picker" },
         { "embedded-reading", "Reading with a publisher font" },
@@ -241,10 +249,16 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "footnotes-bottom-overflow", "Long page note" },
         { "footnotes-bottom-continuation", "Page note continuation" },
         { "header-footer-fields", "Choose a header or footer field" },
+        { "header-footer-slot-options", "Header and footer slot options" },
         { "header-footer", "Headers and footers" },
         { "header-footer-padding", "Header and footer padding" },
         { "header-footer-large", "Headers and footers: enlarged text" },
         { "header-footer-off", "Headers and footers: disabled" },
+        { "menu-book-progress", "Reading menu with book progress" },
+        { "menu-paired-actions", "Reading menu with Highlight links and Return to page" },
+        { "menu-highlight-action", "Reading menu with Highlight links only" },
+        { "menu-progress-no-actions", "Reading menu later in the book with no actions" },
+        { "menu-minimal", "Minimal reading menu" },
         { "layout", "Page layout" },
         { "margin-preview-horizontal", "Horizontal margin preview" },
         { "margin-preview-vertical", "Vertical margin preview" },
@@ -317,12 +331,15 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "search-no-results", "No matching passages" },
         { "settings", "Reader settings" },
         { "settings-controls", "Controls settings" },
+        { "settings-reading-menu", "Controls: reading menu" },
+        { "settings-menu-style", "Choose the default menu style" },
         { "settings-defaults", "Default settings" },
         { "settings-restore-presets", "Restore default presets" },
         { "settings-restore-book", "Restore book defaults" },
         { "settings-display", "Display settings" },
         { "settings-columns", "Column settings" },
         { "settings-animations-supported", "Page animations on MTK" },
+        { "settings-refresh-strength", "Page turn refresh strength" },
         { "settings-animations-uncertain", "Page animations with compatibility warning" },
         { "settings-animations-unsupported", "Page animations unavailable" },
         { "settings-kosync", "Sync settings" },
@@ -332,6 +349,7 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "kosync-manual-toolbar", "Manual sync toolbar" },
         { "kosync-manual-prompt", "Manual sync explanation" },
         { "kosync-manual-settings", "Manual sync settings" },
+        { "kosync-logout", "KOSync sign-out confirmation" },
         { "kosync-failure", "Sync failure guidance" },
         { "kosync-no-connection", "Sync without a connection" },
         { "kosync-automatic-off", "Automatic sync off" },
@@ -349,8 +367,9 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "styling-word-spacing", "Word spacing preview" },
         { "styling-hanging-punctuation", "Hanging punctuation: off" },
         { "styling-hanging-punctuation-on", "Hanging punctuation: on" },
-        { "color-only-menu", "Reader menu with color-only icons" },
-        { "theme-icons", "Icon theme picker" },
+        { "color-only-menu", "Reader menu with Color Variety tabs" },
+        { "theme-styles", "Icon style picker" },
+        { "theme-icons", "Icon color picker" },
         { "custom-theme", "Custom theme typefaces" },
         { "sage-library", "Library with Sage colors" },
         { "sepia-library", "Library with Sepia colors" },

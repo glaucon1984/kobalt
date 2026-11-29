@@ -87,11 +87,7 @@ QString spineHref(ldomNode *fragment)
 
 bool wrapper(ldomNode *node)
 {
-    for (const char *name :
-         { "autoBoxing", "tabularBox", "rubyBox", "mathBox", "floatBox", "inlineBox" })
-        if (node->isNodeName(name))
-            return true;
-    return false;
+    return node->isBoxingNode();
 }
 
 bool generated(ldomNode *node)
@@ -265,7 +261,7 @@ bool EngineDocument::validMainTextRange(const QString &first, const QString &aft
             return 0;
         if (!source_)
             return -1;
-        const auto &anchors = source_->boundaryElementOrder;
+        const auto &anchors = source_->boundaries.elementOrder;
         const auto known = anchors.constFind(position);
         if (known != anchors.constEnd())
             return known.value();

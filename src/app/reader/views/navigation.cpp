@@ -24,7 +24,7 @@ namespace {
 // The tab labels are capitals, so the cap height is their ink.
 int tabCapital(int pixels)
 {
-    return ui::interfaceInkBounds(QStringLiteral("H"), ui::interfaceFont(pixels)).height();
+    return ui::interfaceInkBounds(QStringLiteral("H"), ui::chromeFont(pixels)).height();
 }
 
 constexpr ui::Px toolbarBorder = chrome::heavyRule;
@@ -270,7 +270,7 @@ class ZenStatsButton final : public QPushButton
 public:
     explicit ZenStatsButton(QWidget *parent) : QPushButton(parent)
     {
-        setObjectName("rrZenStats");
+        setObjectName("zenStats");
         setFocusPolicy(Qt::NoFocus);
         setAccessibleName(strings::get("zen.reading_stats"));
         setToolTip(accessibleName());
@@ -288,8 +288,8 @@ protected:
         const int icon = chrome::cellIcon, chevron = chrome::selectorIcon, gap = ui::px(10);
         const int left = (width() - icon - gap - chevron) / 2;
         const auto color = pressed ? paper : ink;
-        ui::controlIcon(ui::ControlIcon::Graph, color)
-                .paint(&painter, QRect(left, (height() - icon) / 2, icon, icon));
+        ui::paintStyledIcon(painter, ui::widgetIconStyle(this), ui::ControlIcon::Graph,
+                            QRect(left, (height() - icon) / 2, icon, icon), color);
         ui::controlIcon(isChecked() ? ui::ControlIcon::Up : ui::ControlIcon::Down, color)
                 .paint(&painter,
                        QRect(left + icon + gap, (height() - chevron) / 2, chevron, chevron));
@@ -314,7 +314,7 @@ public:
         }
     };
 
-    explicit ZenStatsPanel(QWidget *parent) : QWidget(parent) { setObjectName("rrZenStatsPanel"); }
+    explicit ZenStatsPanel(QWidget *parent) : QWidget(parent) { setObjectName("zenStatsPanel"); }
 
     void setFigures(const QVector<Figure> &next)
     {
@@ -415,7 +415,7 @@ public:
         : ui::Button(label, parent), glyph(icon)
     {
         setCheckable(true);
-        setFont(ui::interfaceFont(chrome::tabText));
+        setFont(ui::chromeFont(chrome::bottomTabText));
         setAccessibleName(label);
         setToolTip(label);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
@@ -470,31 +470,33 @@ protected:
         const auto color = active ? paper : ink;
         // Centering the icon box and the label's ink as one group lines every
         // tab up.
-        const auto label = ui::interfaceFont(chrome::tabText);
-        const int capital = tabCapital(chrome::tabText);
-        const int top = labelsHidden ? (height() - chrome::tabIcon) / 2
-                                     : (height() - chrome::tabIcon - chrome::tabGap - capital) / 2;
+        const auto label = ui::chromeFont(chrome::bottomTabText);
+        const int capital = tabCapital(chrome::bottomTabText);
+        const int top = labelsHidden
+                ? (height() - chrome::tabIcon) / 2
+                : (height() - chrome::tabIcon - chrome::bottomTabGap - capital) / 2;
         const QRect icon((width() - chrome::tabIcon) / 2, top, chrome::tabIcon, chrome::tabIcon);
         const auto style = ui::widgetIconStyle(this);
         if (glyph == ui::ControlIcon::Typography) {
             auto face = sample;
-            painter.setPen(ui::paintIconBackground(painter, style, glyph, icon, color));
-            if (style == ui::IconStyle::Pastel || style == ui::IconStyle::Rings)
+            painter.setPen(ui::paintIconBackground(painter, style, glyph, icon, color,
+                                                   ui::tabIconColor(this)));
+            if (style != ui::IconStyle::Plain)
                 face.setPixelSize(qMax(1, face.pixelSize() * 3 / 4));
             painter.setFont(face);
             ui::drawOpticalText(painter, QRect(0, icon.top(), width(), icon.height()),
                                 QStringLiteral("Aa"), true, {});
         } else {
-            ui::paintStyledIcon(painter, style, glyph, icon, color);
+            ui::paintStyledIcon(painter, style, glyph, icon, color, ui::tabIconColor(this));
         }
         if (labelsHidden)
             return;
         painter.setPen(color);
         painter.setFont(label);
-        ui::drawOpticalText(
-                painter,
-                QRect(ui::px(2), icon.bottom() + 1 + chrome::tabGap, width() - ui::px(4), capital),
-                text(), true);
+        ui::drawOpticalText(painter,
+                            QRect(ui::px(2), icon.bottom() + 1 + chrome::bottomTabGap,
+                                  width() - ui::px(4), capital),
+                            text(), true);
     }
 
 private:
@@ -504,9 +506,100 @@ private:
 };
 } // namespace
 
+class MenuProgressStrip final : public QWidget
+{
+public:
+    explicit MenuProgressStrip(QWidget *parent) : QWidget(parent)
+    {
+        setObjectName("readingMenuProgress");
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+    }
+
+    void setPosition(const QString &page, int progress, double fraction,
+                     const QVector<double> &ticks, int actionsHeight)
+    {
+        const auto percent = strings::percentage(progress);
+        if (pageLabel == page && percentLabel == percent && bookFraction == fraction
+            && chapterTicks == ticks && actionHeight == actionsHeight)
+            return;
+        pageLabel = page;
+        percentLabel = percent;
+        bookFraction = fraction;
+        chapterTicks = ticks;
+        actionHeight = actionsHeight;
+        setAccessibleName(page.isEmpty() ? percent : page + QStringLiteral(" · ") + percent);
+        update();
+    }
+
+    int stripHeight() const
+    {
+        const int text = ui::interfaceLineHeight(captionFont());
+        return trackTop() + trackHeight()
+                + qMax(int(ui::metrics::scrubber::captionHeight), text + 2 * ui::px(14));
+    }
+
+    int actionsBottom() const { return toolbarBorder + actionHeight; }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        const auto colors = palette();
+        const auto ink = colors.color(QPalette::WindowText);
+        const auto divider = ui::dividerColor(this);
+        painter.fillRect(rect(), colors.color(QPalette::Window));
+        ui::paintEdges(painter, rect(), Qt::TopEdge, ink, toolbarBorder);
+
+        const int railTop = trackTop();
+        const int marker = qRound(width() * bookFraction);
+        painter.fillRect(0, railTop, width(), trackHeight(), divider);
+        painter.fillRect(0, railTop, marker, trackHeight(), ink);
+        const int gap = 2 * int(ui::metrics::control::border);
+        for (const double tick : chapterTicks)
+            painter.fillRect(qRound(width() * tick) - gap / 2, railTop, gap, trackHeight(),
+                             colors.color(QPalette::Window));
+        const int markerWidth = qMin(width(), ui::px(6));
+        const int markerTop = railTop - markerOverhang();
+        painter.fillRect(qBound(0, marker - markerWidth / 2, width() - markerWidth), markerTop,
+                         markerWidth, trackHeight() + 2 * markerOverhang(), ink);
+
+        const auto font = captionFont();
+        painter.setFont(font);
+        painter.setPen(ink);
+        const int inset = chrome::inset;
+        const int captionTop = railTop + trackHeight();
+        const int captionHeight = height() - captionTop;
+        const int percentWidth = ui::interfaceTextWidth(percentLabel, font);
+        const int percentLeft = width() - inset - percentWidth;
+        const int pageWidth = qMax(0, percentLeft - inset - ui::px(24));
+        ui::drawOpticalText(painter, QRect(inset, captionTop, pageWidth, captionHeight), pageLabel);
+        ui::drawOpticalText(painter, QRect(percentLeft, captionTop, percentWidth, captionHeight),
+                            percentLabel, true);
+    }
+
+private:
+    static int trackHeight() { return ui::px(14); }
+
+    static int markerOverhang() { return ui::px(12); }
+
+    int trackTop() const { return actionsBottom() + ui::px(actionHeight > 0 ? 6 : 22); }
+
+    static QFont captionFont()
+    {
+        return ui::captionFont(ui::textPx(ui::metrics::scrubber::text.design()));
+    }
+
+    QString pageLabel, percentLabel;
+    double bookFraction = 0;
+    QVector<double> chapterTicks;
+    int actionHeight = 0;
+};
+
 BottomNavigation::BottomNavigation(QWidget *parent) : ui::Panel(parent, Qt::TopEdge)
 {
-    setObjectName("rrBottomNavigation");
+    setObjectName("bottomNavigation");
     setProperty("reader_navigation_bar", true);
     auto *rows = new QVBoxLayout(this);
     rows->setContentsMargins(0, toolbarBorder, 0, 0);
@@ -518,12 +611,12 @@ BottomNavigation::BottomNavigation(QWidget *parent) : ui::Panel(parent, Qt::TopE
     returnLayout->setContentsMargins(0, 0, 0, 0);
     returnLayout->setSpacing(0);
     returnButton = new ui::CaptionButton(ui::ControlIcon::Undo, returnRow);
-    returnButton->setObjectName("rrNavLinkReturn");
+    returnButton->setObjectName("navigationLinkReturn");
     returnButton->setRule(Qt::BottomEdge);
     returnButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     returnLayout->addWidget(returnButton, 1);
     auto *stay = new ui::CellButton(ui::ControlIcon::Close, returnRow);
-    stay->setObjectName("rrNavLinkStay");
+    stay->setObjectName("navigationLinkStay");
     stay->setAccessibleName(strings::get("reader.stay_here"));
     stay->setToolTip(stay->accessibleName());
     stay->setFixedWidth(chrome::cellWidth);
@@ -563,7 +656,7 @@ BottomNavigation::BottomNavigation(QWidget *parent) : ui::Panel(parent, Qt::TopE
     };
     for (int i = 0; i < 9; ++i) {
         auto *tab = new Tab(labels[i], icons[i], tabRow);
-        tab->setObjectName(QString("rrNav%1").arg(names[i]));
+        tab->setObjectName(QString("navigation%1").arg(names[i]));
         tab->setVisible(i <= int(NavigationDestination::Stats));
         row->addWidget(tab, 1);
         tabs.append(tab);
@@ -602,6 +695,10 @@ void BottomNavigation::paintEvent(QPaintEvent *event)
     }
     ui::Panel::paintEvent(event);
     QPainter painter(this);
+    if (progressAttached) {
+        ui::paintEdges(painter, rect(), Qt::TopEdge, ui::dividerColor(this));
+        return;
+    }
     if (!panelOpen) {
         ui::paintEdges(painter, rect(), Qt::TopEdge, palette().color(QPalette::WindowText),
                        toolbarBorder);
@@ -621,6 +718,17 @@ void BottomNavigation::setPanelOpen(bool open)
         return;
     panelOpen = open;
     update(QRect(0, 0, width(), toolbarBorder));
+}
+
+void BottomNavigation::setProgressAttached(bool attached)
+{
+    if (progressAttached == attached)
+        return;
+    progressAttached = attached;
+    if (attached)
+        setEdges({});
+    else
+        setEdges(Qt::TopEdge);
 }
 
 void BottomNavigation::select(int destination, bool enabled, bool lightAvailable)
@@ -763,7 +871,7 @@ void BottomNavigation::updateLabels()
     for (auto *tab : tabs)
         shown += !tab->isHidden();
     bool fit = shown > 0;
-    const auto font = ui::interfaceFont(chrome::tabText);
+    const auto font = ui::chromeFont(chrome::bottomTabText);
     for (auto *tab : tabs)
         if (!tab->isHidden()
             && ui::interfaceTextWidth(tab->text(), font)
@@ -789,10 +897,11 @@ void BottomNavigation::setReturnLabel(const QString &label, const QString &note)
 int BottomNavigation::barHeight()
 {
     if (ui::textScale() == 1)
-        return chrome::actionHeight;
+        return chrome::bottomTabHeight;
     const int icon = chrome::tabIcon - ui::px(chrome::tabIcon.design());
-    const int label = tabCapital(chrome::tabText) - tabCapital(ui::px(chrome::tabText.design()));
-    return chrome::actionHeight + icon + label;
+    const int label =
+            tabCapital(chrome::bottomTabText) - tabCapital(ui::px(chrome::bottomTabText.design()));
+    return chrome::bottomTabHeight + icon + label;
 }
 
 int BottomNavigation::navigationHeight() const
@@ -819,16 +928,17 @@ Navigation::Navigation(QWidget *parent, const ToolbarComposition &controls)
       sync(controls.sync)
 {
     zenViewBase = new ZenViewBase(parent);
-    zenViewBase->setObjectName("rrZenViewBase");
+    zenViewBase->setObjectName("zenViewBase");
     upperEdge = new ReadingRule(parent);
-    upperEdge->setObjectName("rrNavigationUpperEdge");
+    upperEdge->setObjectName("navigationUpperEdge");
     lowerEdge = new ReadingRule(parent);
-    lowerEdge->setObjectName("rrNavigationLowerEdge");
+    lowerEdge->setObjectName("navigationLowerEdge");
+    progressStrip = new MenuProgressStrip(parent);
     toolbar->setEdges({});
     toolbarRows->setEnabled(false);
     rules = new ToolbarRules(toolbar);
     rules->lower();
-    zenMark = ui::makeZenMark(toolbar, "rrZenMark");
+    zenMark = ui::makeZenMark(toolbar, "zenMark");
     zenMark->hide();
     zenStatsButton = new ZenStatsButton(toolbar);
     zenStatsButton->hide();
@@ -913,6 +1023,7 @@ Navigation::~Navigation()
     delete rules;
     delete upperEdge;
     delete lowerEdge;
+    delete progressStrip;
     delete zenViewBase;
     if (auto *button = dynamic_cast<ui::Button *>(settings))
         button->setPaintMode(settingsPaint);
@@ -966,6 +1077,11 @@ QRect Navigation::panelBounds(QSize size, int height) const
     return QRect(0, contentBottom(size) - height, size.width(), height);
 }
 
+int Navigation::navigationTop() const
+{
+    return progressStrip->isHidden() ? bar->y() : progressStrip->y();
+}
+
 void Navigation::stackPanel(QWidget *panel) const
 {
     // Keep the header rule in place when a bottom panel opens. Raising the
@@ -989,7 +1105,7 @@ void Navigation::placeZenToolbar(QSize size, const QVector<QWidget *> &actions,
     settings->setFixedWidth(cell);
     settings->setGeometry(left + 2 * cell, statusHeight(), cell, chrome::actionHeight);
     // The arrow alone. Its accessible name stays Exit Kobalt or Library.
-    if (auto *title = exitAction->findChild<QWidget *>("rrReturnTitle"))
+    if (auto *title = exitAction->findChild<QWidget *>("readingMenuReturnTitle"))
         title->hide();
     exitAction->setProperty("reader_arrow_only", true);
     exitAction->setGeometry(left, statusHeight(), cell, chrome::actionHeight);
@@ -1087,7 +1203,7 @@ void Navigation::placeToolbar(QSize size, const QVector<QWidget *> &actions)
     zenStatsPanel->hide();
     if (exitAction->property("reader_arrow_only").toBool()) {
         exitAction->setProperty("reader_arrow_only", false);
-        if (auto *title = exitAction->findChild<QWidget *>("rrReturnTitle"))
+        if (auto *title = exitAction->findChild<QWidget *>("readingMenuReturnTitle"))
             title->show();
         exitAction->update();
     }
@@ -1174,6 +1290,7 @@ void Navigation::update(QSize size, const NavigationState &state)
     // Bookmarks, Search and Settings keep the regular top bar.
     zenTop = state.zen && !state.chaptersOpen && !settingsOpen && !state.searchOpen;
     zenStatsShown = zenTop && state.zenStats;
+    const bool progressShown = state.visible && state.bookProgress >= 0;
     state.footer->hide();
     toolbar->setGeometry(0, 0, size.width(), toolbarHeight());
     rules->setProperty("status_height", statusHeight());
@@ -1223,13 +1340,33 @@ void Navigation::update(QSize size, const NavigationState &state)
             bar->clearMask();
     }
     bar->setVisible(state.visible && !settingsOpen);
+    bar->setProgressAttached(progressShown);
+    const bool actionsAttached = progressShown && scrubberShown && scrubber->hasActions();
+    const int actionHeight = actionsAttached ? scrubber->attachedActionsHeight() : 0;
+    if (progressShown) {
+        progressStrip->setPosition(state.bookPageLabel, state.bookProgress, state.bookFraction,
+                                   state.chapterTicks, actionHeight);
+        const int stripHeight = progressStrip->stripHeight();
+        progressStrip->setGeometry(0, bar->y() - stripHeight, size.width(), stripHeight);
+        if (progressStrip->isHidden()) {
+            progressStrip->stackUnder(upperEdge);
+            progressStrip->show();
+        }
+    } else {
+        progressStrip->hide();
+    }
     if (scrubber) {
+        const int actionsBottom =
+                navigationTop() + (actionsAttached ? progressStrip->actionsBottom() : 0);
         scrubber->setBarVisible(state.scrubberVisible);
+        scrubber->setActionsAttached(actionsAttached);
         scrubber->setGeometry(0, toolbarHeight(), size.width(),
-                              qMax(1, bar->y() - toolbarHeight()));
+                              qMax(1, actionsBottom - toolbarHeight()));
         scrubber->setVisible(scrubberShown);
         if (scrubberShown)
             scrubber->stackUnder(upperEdge);
+        if (actionsAttached)
+            progressStrip->stackUnder(scrubber);
     }
     if (!state.visible) {
         upperEdge->hide();
@@ -1268,7 +1405,7 @@ void Navigation::update(QSize size, const NavigationState &state)
         lowerEdge->setGeometry(0, bottom, size.width(),
                                attachedScrubber ? int(ui::metrics::control::border)
                                                 : int(toolbarBorder));
-        lowerEdge->show();
+        lowerEdge->setVisible(!progressShown);
     } else {
         upperEdge->hide();
         lowerEdge->hide();

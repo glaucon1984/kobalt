@@ -1,6 +1,7 @@
 #include "platforms/kobo/nickel-qt5/refresh.h"
 #include "platforms/kobo/display/page_animation.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
+#include "platform/api/reader_refresh.h"
 #include "support/diagnostics.h"
 #include "check.h"
 #include <QApplication>
@@ -15,19 +16,21 @@
 
 namespace {
 using Update = std::array<uint32_t, 18>;
-std::vector<Update> updates;
+std::vector<Update> updates, pendingPartial;
 int flushes = 0;
 // Every policy the adapter sent, in order.
 std::vector<quint64> policies;
 int expectImmediate = -1;
 bool available = true;
+bool mtkIoctl = false;
 kobalt::AnimationPanel panel = kobalt::AnimationPanel::Mono;
 
 int ioctl(int, unsigned long request, void *argument)
 {
-    if (request == kobalt::PageAnimation::sendImx) {
+    if (request == kobalt::PageAnimation::sendImx || request == kobalt::PageAnimation::send) {
         Update update{};
-        std::memcpy(update.data(), argument, sizeof(update));
+        std::memcpy(update.data(), argument,
+                    request == kobalt::PageAnimation::send ? 36 : sizeof(update));
         updates.push_back(update);
     }
     return 0;
@@ -52,7 +55,17 @@ void flush(QBackingStore *, const QRegion &region, QWindow *, const QPoint &, co
                        (entry.second & (1U << 13)) ? 10U : 6U,
                        (entry.second & (1U << 3)) ? 1U : 0U,
                        42 };
-        kobalt_animation_ioctl(1, kobalt::PageAnimation::sendImx, update.data());
+        if (mtkIoctl) {
+            const quint64 gc16 = (quint64(1) << 37) | (quint64(1) << 6);
+            update[4] = (quint64(entry.second) & gc16) ? 2U : 4U;
+            if (update[5] == 0) {
+                pendingPartial.push_back(update);
+                continue;
+            }
+        }
+        kobalt_animation_ioctl(
+                1, mtkIoctl ? kobalt::PageAnimation::send : kobalt::PageAnimation::sendImx,
+                update.data());
     }
 }
 } // namespace
@@ -60,6 +73,8 @@ void flush(QBackingStore *, const QRegion &region, QWindow *, const QPoint &, co
 namespace kobalt {
 PageAnimationSupport pageAnimationSupport()
 {
+    if (mtkIoctl)
+        return PageAnimationSupport::Supported;
     return available ? PageAnimationSupport::Uncertain : PageAnimationSupport::Unavailable;
 }
 
@@ -149,7 +164,8 @@ int main(int argc, char **argv)
                 flushes = 0;
                 available = excluded != 0;
                 reader.setProperty("reader_animation_direction", excluded == 1 ? 0 : 1);
-                reader.setProperty("reader_full_flash", excluded == 2);
+                if (excluded == 2)
+                    requestScreenCleanup(&reader);
                 reader.setProperty(
                         "reader_mono_repairs",
                         QVariant::fromValue(excluded == 3 ? QRegion(damage) : QRegion()));
@@ -230,7 +246,7 @@ int main(int argc, char **argv)
         navigation.show();
         reader.setProperty("reader_navigation_dismissal", true);
         reader.setProperty("reader_navigation_dismissal_plain", true);
-        reader.setProperty("reader_full_flash", true);
+        requestScreenCleanup(&reader);
         updates.clear();
         submit();
         require(updates.size() == 1 && updates[0][5] == 1,
@@ -330,7 +346,7 @@ int main(int argc, char **argv)
     for (const bool legacy : { true, false }) {
         setReaderRefreshWindow(&reader);
         QTextEdit note(&reader);
-        note.setObjectName("rrNoteText");
+        note.setObjectName("noteText");
         note.setProperty("reader_native_keyboard_editor", true);
         note.setGeometry(20, 70, 250, 120);
         note.show();
@@ -381,6 +397,43 @@ int main(int argc, char **argv)
         require(reader.property("reader_annotation_repairs").value<QRegion>().isEmpty(),
                 "The exposed highlight cleanup did not clear its pending damage");
     }
-    std::puts("PASS: Qt5 flush ABIs preserve sweeps, keep MTK tab feedback partial and use the "
-              "direct waveform while dragging");
+    // Strong sends one full-mode reading update even when a sweep is requested.
+    mtkIoctl = true;
+    setReaderRefreshWindow(&reader);
+    reader.setProperty("reader_dark", false);
+    constexpr quint64 mtkText = quint64(1) << 38, fullMode = 1U << 3;
+    auto submitTurn = [&](PageTurnRefresh strength, const QRegion &images, int direction = 0) {
+        requestReadingRefresh(
+                &reader,
+                { RefreshIntent::ReadingPage, { images, images, false }, strength, direction });
+        updates.clear();
+        flushReader(&store, damage, reader.windowHandle(), {}, { { damage, mtkText | fullMode } });
+        // The firmware can deliver a partial update after the adapter has returned.
+        for (auto &update : pendingPartial)
+            kobalt_animation_ioctl(1, PageAnimation::send, update.data());
+        pendingPartial.clear();
+        require(updates.size() == 1, "A page turn submitted multiple updates");
+        return updates.front();
+    };
+    for (bool illustrated : { false, true }) {
+        const QRegion images = illustrated ? QRegion(damage) : QRegion();
+        const auto standard = submitTurn(PageTurnRefresh::Standard, images);
+        require(standard[4] == 4 && standard[5] == unsigned(illustrated),
+                "Standard changed the page turn policy");
+        const auto strong = submitTurn(PageTurnRefresh::Strong, images, 1);
+        require(strong[0] == 0 && strong[1] == 0 && strong[2] == unsigned(reader.width())
+                        && strong[3] == unsigned(reader.height()) && strong[4] == 4
+                        && strong[5] == 1,
+                "Strong did not use a whole-screen full-mode reading update");
+    }
+    const auto ui = submitTurn(PageTurnRefresh::None, {});
+    require(ui[4] == 4, "Strong leaked into a later UI update");
+
+    requestScreenCleanup(&reader);
+    const auto clean = submitTurn(PageTurnRefresh::Strong, {});
+    require(clean[4] == 2 && clean[5] == 1 && clean[2] == unsigned(reader.width())
+                    && clean[3] == unsigned(reader.height()),
+            "Strong changed the scheduled cleanup");
+
+    std::puts("PASS: Qt5 refresh policy, sweep, drag and page turn strength checks");
 }

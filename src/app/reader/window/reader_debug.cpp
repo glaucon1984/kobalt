@@ -1,5 +1,5 @@
 #include "reader_p.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
 #include "app/reader/settings/settings_panel.h"
 #include "build_info.h"
 #include "reading/rendering_mode.h"
@@ -155,11 +155,11 @@ void Reader::askCacheEviction(bool allBooks)
                                     : "debug.evict_cache_confirm_description"),
               strings::get(allBooks ? "debug.clear_caches_title" : "debug.evict_cache_title"),
               {},
-              "rrCacheEvictionPrompt" },
-            { strings::get("common.cancel"), "rrCacheEvictionCancel" },
-            { strings::get(allBooks ? "debug.clear" : "debug.evict"), "rrCacheEvictionConfirm" });
+              "cacheEvictionPrompt" },
+            { strings::get("common.cancel"), "cacheEvictionCancel" },
+            { strings::get(allBooks ? "debug.clear" : "debug.evict"), "cacheEvictionConfirm" });
     evictionDialog = choice;
-    evictionDialog->setObjectName("rrCacheEviction");
+    evictionDialog->setObjectName("cacheEviction");
     auto finish = [this, allBooks](bool evict) {
         if (!evictionDialog)
             return;

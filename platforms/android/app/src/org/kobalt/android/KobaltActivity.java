@@ -37,8 +37,22 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 
 public class KobaltActivity extends QtActivity {
+    private final ApkUpdate updates = new ApkUpdate(this);
+
+    public boolean updateWifiConnected() {
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(manager.getActiveNetwork());
+        return capabilities != null && capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI);
+    }
+
+    public void downloadUpdate(String url, String digest, long size, int version) {
+        runOnUiThread(() -> updates.download(url, digest, size, version));
+    }
+
     private static final int PICK_BOOK = 41;
     private static final int PICK_FOLDER = 42;
     private static final int PICK_RESOURCE_FOLDER = 50;
@@ -48,10 +62,13 @@ public class KobaltActivity extends QtActivity {
     private final PickerDelivery picker = new PickerDelivery();
     private BooxDevice boox;
     private ScreenBrightness screenBrightness;
+    private ScreenWarmth screenWarmth;
+    private final ScreenWarmthLayer warmthLayer = new ScreenWarmthLayer();
+    private volatile boolean warmthAvailable;
     private boolean nativeLight;
     private volatile int systemBrightness = 50;
     private ContentObserver brightnessObserver;
-    private final ExecutorService brightnessWriter = Executors.newSingleThreadExecutor();
+    private final ExecutorService lightWriter = Executors.newSingleThreadExecutor();
     private BooxRefresh booxRefresh;
     private boolean resumed;
     private boolean reading = false, libraryDark = false;
@@ -108,10 +125,21 @@ public class KobaltActivity extends QtActivity {
         catch (ClassCastException error) { savedBrightness = -1; }
         screenBrightness = new ScreenBrightness(savedBrightness, () -> systemBrightness,
                 () -> runOnUiThread(this::applyScreenBrightness),
-                level -> brightnessWriter.execute(() -> {
+                level -> lightWriter.execute(() -> {
                     if (!brightness.edit().putInt("level", level).commit())
                         Log.w("KobaltBrightness", "Could not save screen brightness");
                 }));
+        if (!BooxDevice.isOnyx()) {
+            SharedPreferences warmth = getSharedPreferences("screen-warmth", MODE_PRIVATE);
+            int savedWarmth;
+            try { savedWarmth = warmth.getInt("level", 0); }
+            catch (ClassCastException error) { savedWarmth = 0; }
+            screenWarmth = new ScreenWarmth(savedWarmth, () -> runOnUiThread(this::applyScreenWarmth),
+                    level -> lightWriter.execute(() -> {
+                        if (!warmth.edit().putInt("level", level).commit())
+                            Log.w("KobaltWarmth", "Could not save screen warmth");
+                    }));
+        }
         booxRefresh = new BooxRefresh();
         super.onCreate(state);
         brightnessObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
@@ -121,6 +149,8 @@ public class KobaltActivity extends QtActivity {
                 Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS), false, brightnessObserver);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
         View decor = getWindow().getDecorView();
+        if (screenWarmth != null)
+            decor.getViewTreeObserver().addOnGlobalLayoutListener(this::applyScreenWarmth);
         HashSet<WindowInsetsAnimation> barAnimations = new HashSet<>();
         if (Build.VERSION.SDK_INT >= 30) {
             decor.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(
@@ -229,6 +259,7 @@ public class KobaltActivity extends QtActivity {
     }
     private void immersive() {
         applyScreenBrightness();
+        applyScreenWarmth();
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             WindowInsetsController controller = getWindow().getInsetsController();
@@ -274,6 +305,7 @@ public class KobaltActivity extends QtActivity {
         super.onResume();
         readSystemBrightness();
         applyScreenBrightness();
+        applyScreenWarmth();
         resumed = true;
         KosyncWork.setActive(this, true);
     }
@@ -293,13 +325,30 @@ public class KobaltActivity extends QtActivity {
         attributes.screenBrightness = reading ? screenBrightness.override() : -1.0f;
         getWindow().setAttributes(attributes);
     }
+    private void applyScreenWarmth() {
+        if (screenWarmth == null || isDestroyed()) return;
+        warmthAvailable = warmthLayer.apply(getWindow().getDecorView(),
+                reading ? screenWarmth.level() : 0);
+    }
+
     private void readSystemBrightness() {
         systemBrightness = Math.round(Settings.System.getInt(getContentResolver(),
                 Settings.System.SCREEN_BRIGHTNESS, 128) * 100.0f / 255);
     }
     public boolean readerLightAvailable() { return nativeLight ? boox.available() : screenBrightness != null; }
     public int readerLight(int operation, int type, int value) {
-        if (nativeLight) return operation == 3 ? 0 : boox.light(operation, type, value);
+        if (nativeLight) {
+            if (operation == 3) return 0;
+            if (operation == 6 && type == ScreenWarmth.TYPE)
+                return boox.light(0, type, 0) >= 0 ? 1 : -1;
+            return boox.light(operation, type, value);
+        }
+        if (type == ScreenWarmth.TYPE) {
+            // A view can be replaced between a gesture's preview and its cancellation.
+            if (screenWarmth == null || (!warmthAvailable && (operation == 0 || operation == 1)))
+                return -1;
+            return screenWarmth.light(operation, value);
+        }
         return screenBrightness == null ? -1 : screenBrightness.light(operation, type, value);
     }
     public int readerDensity() { return getResources().getDisplayMetrics().densityDpi; }
@@ -396,6 +445,7 @@ public class KobaltActivity extends QtActivity {
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == ApkUpdate.ALLOW_INSTALL) updates.install(false);
         if (code == PICK_BOOK && result == RESULT_OK && data != null) importBook(data.getData());
         if (code >= PICK_RESOURCE_FOLDER && code < PICK_RESOURCE_FOLDER + UserFolders.KINDS.length
                 && result == RESULT_OK && data != null && data.getData() != null) {
@@ -463,23 +513,44 @@ public class KobaltActivity extends QtActivity {
         try {
             Uri tree = Uri.parse(treeUri);
             ContentResolver resolver = getContentResolver();
-            ArrayList<String> found = new ArrayList<>();
-            ArrayDeque<String> folders = new ArrayDeque<>();
-            folders.add(DocumentsContract.getTreeDocumentId(tree));
             String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED};
+            return listLibraryFolder(DocumentsContract.getTreeDocumentId(tree),
+                    id -> resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
+                            columns, null, null, null),
+                    id -> DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(),
+                    (cursor, key) -> {
+                        Bundle extras = cursor.getExtras();
+                        return DocumentsContract.EXTRA_LOADING.equals(key)
+                                ? extras.getBoolean(key) : extras.getString(key);
+                    });
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    // The JVM tests supply cursor extras without instantiating Android's Bundle.
+    static String[] listLibraryFolder(String root, Function<String, Cursor> query,
+            Function<String, String> documentUri, BiFunction<Cursor, String, Object> extra) {
+        try {
+            ArrayList<String> found = new ArrayList<>();
+            ArrayDeque<String> folders = new ArrayDeque<>();
+            folders.add(root);
             int visited = 0;
-            while (!folders.isEmpty() && visited++ < 20000) {
-                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folders.poll());
-                try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
-                    if (cursor == null) continue;
+            while (!folders.isEmpty()) {
+                // A partial listing must not delete books that were not reached.
+                if (visited++ == 20000) return null;
+                try (Cursor cursor = query.apply(folders.removeFirst())) {
+                    if (cursor == null
+                            || Boolean.TRUE.equals(extra.apply(cursor, DocumentsContract.EXTRA_LOADING))
+                            || extra.apply(cursor, DocumentsContract.EXTRA_ERROR) != null) return null;
                     while (cursor.moveToNext()) {
                         String id = cursor.getString(0), name = cursor.getString(1), type = cursor.getString(2);
                         if (id == null || name == null || name.startsWith(".")) continue;
                         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(type)) { folders.add(id); continue; }
                         if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".epub")) continue;
-                        found.add(DocumentsContract.buildDocumentUriUsingTree(tree, id).toString());
+                        found.add(documentUri.apply(id));
                         found.add(name);
                         found.add(Long.toString(cursor.isNull(3) ? 0 : cursor.getLong(3)));
                         found.add(Long.toString(cursor.isNull(4) ? 0 : cursor.getLong(4)));
@@ -622,7 +693,8 @@ public class KobaltActivity extends QtActivity {
         if (brightnessObserver != null) getContentResolver().unregisterContentObserver(brightnessObserver);
         if (booxRefresh != null) booxRefresh.cancel();
         importer.shutdownNow();
-        brightnessWriter.shutdown();
+        lightWriter.shutdown();
+        updates.close();
         super.onDestroy();
     }
 }

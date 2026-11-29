@@ -1,8 +1,10 @@
 #pragma once
+#include <utility>
 #include <QPainterPath>
 #include "ui/style/metrics.h"
 #include "reading/header_footer.h"
 #include "render/page_refresh_regions.h"
+#include "render/screen_refresh.h"
 #include "reading/page_turn_animation.h"
 #include "reading/highlight_geometry.h"
 #include "ui/input/brightness_gesture.h"
@@ -80,6 +82,7 @@ public:
     // that would change the page height.
     headerfooter::Layout chrome = headerfooter::presetLayout(headerfooter::Preset::Default);
     std::array<headerfooter::Content, headerfooter::slotCount> slotContents;
+    int stripPageMargin = 0;
     QString notice;
     qreal progressFraction = 0;
     // Chapter starts on the progress bar, from 0 to 1.
@@ -124,7 +127,7 @@ public:
     void setCornerRadii(int top, int bottom);
     // The space beside a strip's slot text. It grows to keep the text clear of
     // a rounded screen corner.
-    int slotSide(bool footer) const;
+    int slotSide(bool footer, int inset = -1) const;
     // The ribbon that marks a bookmarked page, and the corner that toggles it.
     bool bookmarked = false;
     QRect ribbonRect() const;
@@ -133,7 +136,7 @@ public:
     // An image hold takes precedence over text selection, including annotation mode.
     std::function<bool(QPoint)> imageHeld;
     // Ends the current touch: no lookup, tap, swipe or light change follows.
-    void cancelHold();
+    void cancelHold(bool cancelTurn = true);
 
     // Invalidates the held text/image, not the contact. Source time decides at
     // release: a long hold is consumed; a short tap or a swipe can still complete.
@@ -188,9 +191,25 @@ public:
     bool needsImageCleanup(bool colorDisplay);
     // Cached chrome with the bookmark ribbon, without copying the page body.
     QImage stripSnapshot(bool footer) const;
-    void cleanRefresh(bool clean);
-    void refreshContent(bool reading = false, bool now = false);
+    void refreshContent(bool reading = false, bool now = false,
+                        PageTurnRefreshStrength strength = PageTurnRefreshStrength::Standard,
+                        bool einkPreview = false, bool colourPreview = true);
     void refreshStrips();
+
+    std::function<void(QRegion)> previewDirectDamage;
+
+    bool sweeping() const { return pageTurnAnimation.state() == QTimeLine::Running; }
+
+    // The final sweep paint can reach the host after the animation has stopped.
+    bool takePreviewSweepFrame();
+    bool deferSweepInput(std::function<void()> input);
+
+    void cancelSweepInput() { pendingSweepInput = {}; }
+
+    // BOOX may prepare its canvas after the reader's post-turn refresh.
+    QRegion pendingStrongPageTurnDamage() const { return strongPageTurnDamage; }
+
+    void consumeStrongPageTurnDamage(const QRegion &damage) { strongPageTurnDamage -= damage; }
     // Set before refreshContent when the engine prepared the changed rectangle
     // from the image with this cache key to `image`. 0 means not prepared.
     QRect preparedDamage;
@@ -220,16 +239,24 @@ private:
     void stopPageAnimation();
     pageTurn::Style pageAnimationStyle = pageTurn::Style::Off;
     QTimeLine pageTurnAnimation;
+    std::function<void()> pendingSweepInput;
+    bool previewSweep = false, previewSweepFinished = false;
     QImage animationFrame, animationFrom, animationTo;
+    QSize animationSweepSize;
     int animationTurnDirection = 0, animationStep = -1;
     // Text weight and family changes draw the strips again.
     using Slots = std::array<headerfooter::Content, 3>;
-    using HeaderState = std::tuple<Slots, std::array<headerfooter::Field, 3>, bool, bool, qreal,
-                                   QVector<double>, bool, int, int, qint64, int, QString>;
-    using FooterState = std::tuple<Slots, std::array<headerfooter::Field, 3>, QString, bool, bool,
-                                   qreal, QVector<double>, int, int, qint64, int, QString>;
+    using SlotAppearance = std::tuple<std::array<bool, 3>, int, int>;
+    using HeaderState =
+            std::tuple<Slots, std::array<headerfooter::Field, 3>, SlotAppearance, bool, bool, qreal,
+                       QVector<double>, bool, int, int, qint64, int, QString>;
+    using FooterState =
+            std::tuple<Slots, std::array<headerfooter::Field, 3>, SlotAppearance, QString, bool,
+                       bool, qreal, QVector<double>, int, int, qint64, int, QString>;
     Slots stripSlots(bool footer) const;
     std::array<headerfooter::Field, 3> stripFields(bool footer) const;
+    SlotAppearance stripAppearance(bool footer) const;
+    int slotInset(int slot) const;
     void paintSlots(QPainter &painter, const QRect &bounds, bool footer,
                     bool sleeping = false) const;
     bool panelBelowHeader = false;
@@ -238,6 +265,7 @@ private:
     HeaderState headerState;
     FooterState footerState;
     QImage renderedBody, headerPixels, footerPixels;
+    QRegion strongPageTurnDamage;
 
     // The refresh regions of the last two page images, by image cache key, so
     // a turn reads each page's region metadata once. A null image has key 0

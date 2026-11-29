@@ -1,5 +1,7 @@
 #pragma once
+#include "platform/api/reader_update.h"
 #include "page_animation_support.h"
+#include "reader_brand.h"
 #include "annotation_export.h"
 #include "reading/reading_progress.h"
 #include "reading/sleep_screen.h"
@@ -70,6 +72,7 @@ struct ReaderHostServices
     ReaderDevelopment development;
     // Human-readable model used for the default sync device name.
     QString deviceName;
+    ReaderBrand brand = ReaderBrand::Other;
     // Standalone hosts return to their Library; Kobo uses the default exit label.
     QString backButtonLabel;
     // Desktop-only presentation preferences; fixtures retain device chrome.
@@ -96,10 +99,12 @@ struct ReaderHostServices
     // Optional host-resolved high-resolution cover. The reader decodes it on
     // its worker and falls back to the publication cover if it is unusable.
     QString coverImagePath;
+    bool preferEmbeddedSleepCover = false;
     // Optional host paths for user-supplied sleep PNGs.
     QStringList sleepOverlayDirectories;
     // Optional host paths for user-supplied sleep wallpapers.
     QStringList sleepWallpaperDirectories;
+    bool showStockSleepScreen = true;
     // Optional live native preferences for the stock sleep-screen preview.
     std::function<sleep::NativePreview()> nativeSleepPreview;
     // Optional resolver of the Lua plugin folder. It runs on the plugin thread,
@@ -156,8 +161,21 @@ struct ReaderHostServices
     std::function<QFont()> uiFont;
     std::function<bool()> suspended, lightAvailable;
     std::function<PageAnimationSupport()> animationSupport;
-    // Software page transitions on ordinary Android screens, separate from e-paper sweeps.
+    std::function<bool()> screenRefreshSupported, strongPageTurnRefreshSupported;
+
+    bool canScheduleScreenRefresh() const
+    {
+        return screenRefreshSupported && screenRefreshSupported();
+    }
+
+    bool canUseStrongPageTurnRefresh() const
+    {
+        return strongPageTurnRefreshSupported && strongPageTurnRefreshSupported();
+    }
+
+    // The reader paints page turns on hosts with software animation.
     bool softwarePageAnimations = false;
+    std::function<bool()> einkRefreshPreview;
     // Optional: the platform's text size setting, where 1 is standard. On
     // Android and desktop, the reader applies it when a book opens and the
     // Library when it is shown. Kobo applies Nickel's Large Print scale in its
@@ -206,6 +224,10 @@ struct ReaderHostServices
     // Optional notice the reader shows once its first page has painted, for
     // example after profile preparation reset unusable saved data.
     ReaderNotice startupNotice;
+    // A trial build must finish acceptance before running its first update check.
+    std::function<void(std::function<void()> accepted)> firstPagePainted;
+    CheckForUpdate checkForUpdate;
+    std::function<bool()> updateWifiConnected;
 
     bool complete() const
     {

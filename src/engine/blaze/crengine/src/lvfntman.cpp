@@ -51,7 +51,10 @@
 #if (USE_FREETYPE==1)
 
 #include "../../extensions/embedded_font_cache.h"
+#include "../include/lvtinydom.h"
+#include "../include/lvstsheet.h"
 #include <vector>
+#include <memory>
 #include <ft2build.h>
 #include <freetype/freetype.h>
 #include <freetype/ftoutln.h>    // for FT_Outline_Embolden()
@@ -1282,11 +1285,13 @@ void LVFontLocalGlyphCache::clear()
     }
     hashTable.clear();
 #else
-    while ( head ) {
-        LVFontGlyphCacheItem * ptr = head;
-        remove( ptr );
-        global_cache->remove( ptr );
-        LVFontGlyphCacheItem::freeItem( ptr );
+    for (auto &head : buckets) {
+        while (head) {
+            LVFontGlyphCacheItem *item = head;
+            head = item->next_local;
+            global_cache->remove(item);
+            LVFontGlyphCacheItem::freeItem(item);
+        }
     }
 #endif
 }
@@ -1296,14 +1301,13 @@ LVFontGlyphCacheItem * LVFontLocalGlyphCache::getByChar(lChar32 ch)
     FONT_LOCAL_GLYPH_CACHE_GUARD
 #if USE_GLYPHCACHE_HASHTABLE == 1
     LVFontGlyphCacheItem *ptr = 0;
-    GlyphCacheItemData data;
-    data.ch = ch;
+    GlyphCacheItemData data = ch;
     if (hashTable.get(data, ptr))
         return ptr;
 #else
-    LVFontGlyphCacheItem * ptr = head;
+    LVFontGlyphCacheItem * ptr = bucket(ch);
     for ( ; ptr; ptr = ptr->next_local ) {
-        if ( ptr->data.ch == ch ) {
+        if ( ptr->data == ch ) {
             global_cache->refresh( ptr );
             return ptr;
         }
@@ -1318,14 +1322,13 @@ LVFontGlyphCacheItem * LVFontLocalGlyphCache::getByIndex(lUInt32 index)
     FONT_LOCAL_GLYPH_CACHE_GUARD
 #if USE_GLYPHCACHE_HASHTABLE == 1
     LVFontGlyphCacheItem *ptr = 0;
-    GlyphCacheItemData data;
-    data.gindex = index;
+    GlyphCacheItemData data = index;
     if (hashTable.get(data, ptr))
         return ptr;
 #else
-    LVFontGlyphCacheItem *ptr = head;
+    LVFontGlyphCacheItem *ptr = bucket(index);
     for (; ptr; ptr = ptr->next_local) {
-        if (ptr->data.gindex == index) {
+        if (ptr->data == index) {
             global_cache->refresh( ptr );
             return ptr;
         }
@@ -1342,11 +1345,10 @@ void LVFontLocalGlyphCache::put( LVFontGlyphCacheItem * item )
 #if USE_GLYPHCACHE_HASHTABLE == 1
     hashTable.set(item->data, item);
 #else
+    auto &head = bucket(item->data);
     item->next_local = head;
     if ( head )
         head->prev_local = item;
-    if ( !tail )
-        tail = item;
     head = item;
 #endif
 }
@@ -1358,14 +1360,10 @@ void LVFontLocalGlyphCache::remove( LVFontGlyphCacheItem * item )
 #if USE_GLYPHCACHE_HASHTABLE == 1
     hashTable.remove(item->data);
 #else
-    if ( item==head )
-        head = item->next_local;
-    if ( item==tail )
-        tail = item->prev_local;
-    if ( !head || !tail )
-        return;
     if ( item->prev_local )
         item->prev_local->next_local = item->next_local;
+    else
+        bucket(item->data) = item->next_local;
     if ( item->next_local )
         item->next_local->prev_local = item->prev_local;
     item->next_local = NULL;
@@ -1377,8 +1375,8 @@ void LVFontLocalGlyphCache::remove( LVFontGlyphCacheItem * item )
 void LVFontGlobalGlyphCache::refresh( LVFontGlyphCacheItem * item )
 {
     FONT_GLYPH_CACHE_GUARD
-    if ( tail!=item ) {
-        //move to head
+    if ( head!=item ) {
+        // Blaze: promote the least recently used glyph too.
         removeNoLock( item );
         putNoLock( item );
     }
@@ -1688,6 +1686,43 @@ inline lUInt32 getHash( const struct LVCharTriplet& triplet )
 }
 #endif
 
+#if USE_HARFBUZZ == 1
+namespace {
+
+// Fallback can find the same cached face again, either first or later in the
+// chain. Keep the outer glyph data and segment properties alive across it.
+class HarfBuzzBufferScope {
+    hb_buffer_t *&buffer;
+    bool &active;
+    hb_buffer_t *parent;
+
+public:
+    HarfBuzzBufferScope(hb_buffer_t *&buffer, bool &active)
+        : buffer(buffer), active(active), parent(active ? buffer : nullptr)
+    {
+        if (parent)
+            buffer = hb_buffer_create();
+        else
+            active = true;
+    }
+
+    ~HarfBuzzBufferScope()
+    {
+        if (parent) {
+            hb_buffer_destroy(buffer);
+            buffer = parent;
+        } else {
+            active = false;
+        }
+    }
+
+    HarfBuzzBufferScope(const HarfBuzzBufferScope &) = delete;
+    HarfBuzzBufferScope &operator=(const HarfBuzzBufferScope &) = delete;
+};
+
+} // namespace
+#endif
+
 // Blaze: keep font implementations checked against their virtual interfaces.
 class LVFreeTypeFace : public LVFont
 {
@@ -1737,6 +1772,31 @@ protected:
     hb_language_t _capsLanguage = HB_LANGUAGE_INVALID;
     int _capsFeatures = 0;
     hb_buffer_t* _hb_buffer;
+    bool _hb_buffer_active = false;
+    // Blaze: measurement and paint both shape complete, one-character runs.
+    // Such a run starts at cluster zero and has no surrounding buffer context.
+    struct SingleGlyph {
+        hb_codepoint_t character;
+        unsigned fontSerial;
+        hb_segment_properties_t properties;
+        hb_buffer_flags_t flags;
+        hb_glyph_info_t glyph;
+        hb_glyph_position_t position;
+    };
+    std::vector<SingleGlyph> _singleGlyphs;
+    void shapeSingleGlyph();
+    // A face only allocates these entries when short right-to-left runs occur.
+    struct ShortRtlShape {
+        static constexpr unsigned capacity = 8;
+        hb_codepoint_t text[capacity];
+        hb_glyph_info_t glyphs[capacity];
+        hb_glyph_position_t positions[capacity];
+        hb_segment_properties_t properties;
+        hb_buffer_flags_t flags;
+        unsigned length, glyphCount, fontSerial;
+    };
+    std::vector<std::unique_ptr<ShortRtlShape>> _shortRtlShapes;
+    void shapeShortRtlRun(unsigned length);
     LVArray<hb_feature_t> _hb_features;
     // Blaze: pair kerning from memory. See koblazeKernRun().
     struct KoblazeKern {
@@ -2062,6 +2122,8 @@ public:
         _vert_metrics_cache.clear();  // fork-only
         _vert_body_metrics_cache.clear();
         #if USE_HARFBUZZ==1
+        _singleGlyphs.clear();
+        _shortRtlShapes.clear();
         _glyph_cache2.clear();
         _width_cache2.clear();
         koblazeClearKerning();
@@ -2148,6 +2210,8 @@ public:
         return false;
     }
     void setupHBFeatures(bool is_vertical = false) {
+        _singleGlyphs.clear();
+        _shortRtlShapes.clear();
         _hb_features_is_vertical = is_vertical ? 1 : 0;
         _hb_features.clear();
         _koblaze_features_nokern.clear(); // made again from _hb_features when needed
@@ -2641,6 +2705,7 @@ public:
             return false;
         int segLen = 0;
         int cluster;
+        HarfBuzzBufferScope bufferScope(_hb_buffer, _hb_buffer_active);
         hb_buffer_clear_contents(_hb_buffer);
         if ( triplet.prevChar != 0 ) {
             hb_buffer_add(_hb_buffer, (hb_codepoint_t)triplet.prevChar, segLen);
@@ -3272,6 +3337,7 @@ public:
             int glyph_count;
             hb_glyph_info_t* glyph_info = 0;
             hb_glyph_position_t* glyph_pos = 0;
+            HarfBuzzBufferScope bufferScope(_hb_buffer, _hb_buffer_active);
             hb_buffer_clear_contents(_hb_buffer);
 
             // hb_buffer_set_replacement_codepoint(_hb_buffer, def_char);
@@ -3382,7 +3448,14 @@ public:
 
             // Shape. koblaze: plain left-to-right horizontal runs can take
             // their pair kerning from memory.
-            koblazeShapeRun( !is_vertical_hb && hb_buffer_get_direction(_hb_buffer) == HB_DIRECTION_LTR );
+            const unsigned runLength = hb_buffer_get_length(_hb_buffer);
+            if ( runLength == 1 )
+                shapeSingleGlyph();
+            else if ( runLength >= 2 && runLength <= ShortRtlShape::capacity
+                      && hb_buffer_get_direction(_hb_buffer) == HB_DIRECTION_RTL )
+                shapeShortRtlRun(runLength);
+            else
+                koblazeShapeRun( !is_vertical_hb && hb_buffer_get_direction(_hb_buffer) == HB_DIRECTION_LTR );
 
             // Harfbuzz has guessed and set a direction even if we did not provide one.
             #ifdef DEBUG_MEASURE_TEXT
@@ -4752,6 +4825,7 @@ public:
             int glyph_count;
             hb_glyph_info_t *glyph_info = 0;
             hb_glyph_position_t *glyph_pos = 0;
+            HarfBuzzBufferScope bufferScope(_hb_buffer, _hb_buffer_active);
             hb_buffer_clear_contents(_hb_buffer);
             // Fill HarfBuzz buffer
             bool is_vertical_draw = (flags & LFNT_HINT_IS_VERTICAL) != 0;
@@ -4853,7 +4927,14 @@ public:
             }
 
             // Shape
-            hb_shape(_hb_font, _hb_buffer, _hb_features.ptr(), (unsigned int)_hb_features.length());
+            const unsigned runLength = hb_buffer_get_length(_hb_buffer);
+            if ( runLength == 1 )
+                shapeSingleGlyph();
+            else if ( runLength >= 2 && runLength <= ShortRtlShape::capacity
+                      && hb_buffer_get_direction(_hb_buffer) == HB_DIRECTION_RTL )
+                shapeShortRtlRun(runLength);
+            else
+                hb_shape(_hb_font, _hb_buffer, _hb_features.ptr(), (unsigned int)_hb_features.length());
 
             // If direction is RTL, hb_shape() has reversed the order of the glyphs, so
             // they are in visual order and ready to be iterated and drawn. So,
@@ -6029,6 +6110,8 @@ public:
     kerning_mode_t getKerningMode() const override  { return _font->getKerningMode(); }
     void setHintingMode(hinting_mode_t m) override  { _font->setHintingMode(m); }
     hinting_mode_t getHintingMode() const override  { return _font->getHintingMode(); }
+    void setFallbackFont(LVFontRef font) override { _font->setFallbackFont(font); }
+    void setNextFallbackFont(LVFontRef font) override { _font->setNextFallbackFont(font); }
     void clearCache() override      { _font->clearCache(); }
     bool kerningEnabled() override  { return _font->kerningEnabled(); }
     bool IsNull()  const override   { return _font->IsNull(); }
@@ -7217,6 +7300,8 @@ struct LVFontMatch {
     const LVFontFace*  face;
     LVFontVariations   computed_variations;  // axis values; static faces get their fixed wght/wdth
 
+    int weight = 400;
+
     LVFontMatch() : face(nullptr) {}
     bool valid() const { return face != nullptr; }
 };
@@ -7427,6 +7512,7 @@ public:
         if (!face) return m;
 
         m.face                = face;
+        m.weight              = weight;
         m.computed_variations = computeVariations(*face, requested, weight, italic);
         return m;
     }
@@ -7438,8 +7524,11 @@ public:
                         const LVFontRegistry& registry,
                         int documentId,
                         const lString8& preferred_family,
-                        int docFragmentIdx = -1) const
+                        int docFragmentIdx = -1,
+                        const ldomDocument* styledDocument = nullptr, int fallbackWeight = 0) const
     {
+        if (!fallbackWeight)
+            fallbackWeight = weight;
         // 1. Try each name in the CSS font-family list in order.
         //    typeface may be a comma-separated list e.g. "Georgia, Times New Roman".
         //    splitPropertyValueList handles quoted names and strips whitespace.
@@ -7447,10 +7536,22 @@ public:
         lString8Collection names;
         splitPropertyValueList(typeface.c_str(), names);
         for (int i = 0; i < names.length(); i++) {
-            const LVFontFamily* fam = registry.findFamily(names[i], documentId, docFragmentIdx);
+            int namedWeight = weight;
+            auto name = names[i];
+            if (styledDocument) {
+                const auto generic = cssGenericFontFamily(name.c_str());
+                if (generic != css_ff_inherit) {
+                    bool ignoreNames = false;
+                    name = styledDocument->getFontForFamily(generic, ignoreNames);
+                    if (name.empty())
+                        continue;
+                    namedWeight = fallbackWeight;
+                }
+            }
+            const LVFontFamily* fam = registry.findFamily(name, documentId, docFragmentIdx);
             if (!fam)
                 continue;
-            m = matchFamily(fam, weight, italic, requested, documentId, docFragmentIdx);
+            m = matchFamily(fam, namedWeight, italic, requested, documentId, docFragmentIdx);
             if (m.valid()) return m;
         }
 
@@ -7458,7 +7559,7 @@ public:
         if (!preferred_family.empty()) {
             const LVFontFamily* fam = registry.findFamily(preferred_family, documentId, docFragmentIdx);
             if (fam) {
-                m = matchFamily(fam, weight, italic, requested, documentId, docFragmentIdx);
+                m = matchFamily(fam, fallbackWeight, italic, requested, documentId, docFragmentIdx);
                 if (m.valid()) return m;
             }
         }
@@ -7469,7 +7570,7 @@ public:
             const LVFontFamily* fam = registry.familyAt(i);
             for (int j = 0; j < fam->faceCount(); j++) {
                 if (fam->faceAt(j).css_family == family) {
-                    m = matchFamily(fam, weight, italic, requested, documentId, docFragmentIdx);
+                    m = matchFamily(fam, fallbackWeight, italic, requested, documentId, docFragmentIdx);
                     if (m.valid()) return m;
                     break;
                 }
@@ -7478,7 +7579,7 @@ public:
 
         // 4. Last resort: any registered face at all.
         if (registry.familyCount() > 0) {
-            m = matchFamily(registry.familyAt(0), weight, italic, requested, documentId, docFragmentIdx);
+            m = matchFamily(registry.familyAt(0), fallbackWeight, italic, requested, documentId, docFragmentIdx);
         }
 
         return m;
@@ -7610,14 +7711,33 @@ private:
         }
     };
     std::vector<NominalFallback> _nominalFallback;
+
+    void clearInstanceFallbacks() {
+        _instance_cache.forEachFont([](LVFontRef& font) {
+            font->setFallbackFont(LVFontRef());
+            font->setNextFallbackFont(LVFontRef());
+        });
+    }
+
+    void clearNominalFallbacks() {
+        _nominalFallback.clear();
+    }
     FT_Library  _library;
     LVFontGlobalGlyphCache _globalCache;
+    lString8 _contentAddressedFontPrefix;
     lString32 _requiredChars;
     #if (DEBUG_FONT_MAN==1)
     FILE * _log;
     #endif
     LVMutex   _lock;
 public:
+
+    void SetContentAddressedFontDirectory(lString8 directory) override {
+        FONT_MAN_GUARD
+        _contentAddressedFontPrefix = directory;
+        if (!directory.empty() && !directory.endsWith("/"))
+            _contentAddressedFontPrefix << "/";
+    }
 
     /// get hash of installed fonts and fallback font
     lUInt32 GetFontListHash(int documentId) override {
@@ -7633,7 +7753,12 @@ public:
                 // Include global faces and faces belonging to this document.
                 if (documentId != -1 && face.documentId != -1 && face.documentId != documentId)
                     continue;
-                lUInt32 h = face.file_path.getHash();
+                // Blaze: private global font copies keep their digest and logical
+                // filename when the host extracts them under a new temporary root.
+                bool copied = face.documentId == -1 && !_contentAddressedFontPrefix.empty()
+                        && face.file_path.startsWith(_contentAddressedFontPrefix);
+                lUInt32 h = copied ? face.file_path.substr(_contentAddressedFontPrefix.length()).getHash()
+                                   : face.file_path.getHash();
                 h = h * 31 + (lUInt32)face.face_index;
                 h = h * 31 + face.typeface.getHash(); // family name: changes if a face is moved to another family
                 h = h * 31 + (lUInt32)(unsigned)(int)face._wght_min;
@@ -7689,7 +7814,7 @@ public:
             // So let's clear glyphs caches too.
             // Also reset the per-instance cached fallback font reference so every
             // live instance re-resolves it against the new fallback on next use.
-            _instance_cache.forEachFont([](LVFontRef& f) { f->setFallbackFont(LVFontRef()); });
+            clearInstanceFallbacks();
             gc();
             clearGlyphCache();
         }
@@ -7883,7 +8008,7 @@ public:
     {
         FONT_MAN_GUARD
         _fallbackFontSizesAdjusted = adjusted;
-        _instance_cache.forEachFont([](LVFontRef& f) { f->setFallbackFont(LVFontRef()); });
+        clearInstanceFallbacks();
         gc();
     }
 
@@ -8655,7 +8780,7 @@ public:
                 CRLog::info("Variable font found: \"%s\"  axes: %s",
                             def.file_path.c_str(), axisBuf);
                 #endif
-                FT_DONE_MM_VAR(_library, mm_var);
+                FT_DONE_MM_VAR(ft_face->glyph->library, mm_var);
             }
         }
         // All fonts carry wght, ital and wdth axis info; non-variable fonts get a fixed-point range.
@@ -8829,25 +8954,33 @@ public:
 
     LVFontRef GetFont(int size, int weight, bool italic, css_font_family_t css_family, lString8 typeface,
                                 int features, int documentId, bool useBias=false,
-                                const LVFontVariations* variations=NULL, int docFragmentIdx = -1) override
+                                const LVFontVariations* variations=NULL, int docFragmentIdx = -1,
+                                LVFontStyleContext* styleContext = nullptr) override
     {
         FONT_MAN_GUARD
 
         LVFontVariations requested = variations ? *variations : LVFontVariations();
+        const auto *styledDocument = styleContext ? styleContext->document : nullptr;
+        const int fallbackWeight = styleContext ? styleContext->fallbackWeight : 0;
         lString8 preferred;
         if (useBias) {
             preferred = _preferred_by_css_family[(int)css_family];
             if (preferred.empty())
                 preferred = _preferred_family;
+            if (styledDocument && typeface.empty() && styledDocument->isDefStyleSet())
+                preferred = styledDocument->getDefaultFont()->getTypeFace();
         }
         LVFontMatch m = _font_selector.select(weight, italic, css_family, typeface,
-                                         requested, _registry, documentId, preferred, docFragmentIdx);
+                                         requested, _registry, documentId, preferred, docFragmentIdx,
+                                         styledDocument, fallbackWeight);
         if (!m.valid()) {
             CRLog::error("GetFont: no match for typeface='%s' w=%d italic=%d family=%d",
                          typeface.c_str(), weight, (int)italic, (int)css_family);
             return LVFontRef(NULL);
         }
-        return fontForFace(*m.face, size, weight, italic, features, m.computed_variations);
+        if (styleContext)
+            styleContext->usedFallbackWeight = m.weight != weight;
+        return fontForFace(*m.face, size, m.weight, italic, features, m.computed_variations);
     }
 
     bool checkCharSet( FT_Face face )
@@ -9219,6 +9352,68 @@ public:
         return tryRegisterFace(face);
     }
 
+    bool inspectFileFace(const lString8& name, int index, FT_Face face, LVFontFace& def)
+    {
+        bool scal = FT_IS_SCALABLE( face );
+        bool charset = checkCharSet( face );
+        if (!charset) {
+            if (FT_Select_Charmap(face, FT_ENCODING_UNICODE)) // returns 0 on success
+                // If no unicode charmap found, try symbol charmap
+                if (!FT_Select_Charmap(face, FT_ENCODING_MS_SYMBOL))
+                    // It has a symbol charmap: consider it valid
+                    charset = true;
+        }
+
+        //bool monospaced = isMonoSpaced( face );
+        if ( !scal || !charset ) {
+            CRLog::debug("    won't register font %s: %s",
+                name.c_str(), !charset?"no mandatory characters in charset" : "font is not scalable");
+            return false;
+        }
+
+        lString8 familyName( ::familyName(face) );
+        css_font_family_t fontFamily = css_ff_sans_serif;
+        if (face->face_flags & FT_FACE_FLAG_FIXED_WIDTH) fontFamily = css_ff_monospace;
+        int weight = getFontWeight(face);
+        bool italicFlag = ( face->style_flags & FT_STYLE_FLAG_ITALIC ) ? true : false;
+        def.file_path  = name;
+        def.face_index = index;
+        def.is_italic  = italicFlag;
+        def.css_family = fontFamily;
+        def.typeface   = familyName;
+        // Any width info is in the family name (see familyName()); a variable font's
+        // wdth axis, if any, is read by inspectFTFace() and overrides this default.
+        inspectFTFace(face, def, weight, css_fwd_normal);
+        #if (DEBUG_FONT_MAN==1)
+            if ( _log )
+                fprintf(_log, "registering font: (file=%s[%d], weight=%d, italic=%d, family=%d, typeface=%s)\n",
+                    def.file_path.c_str(), def.face_index, weight,
+                    def.is_italic?1:0, (int)def.css_family, def.typeface.c_str());
+        #endif
+        return true;
+    }
+
+    std::shared_ptr<const LVFontFace> InspectOpenFont(lString8 name, FT_Face face) override
+    {
+        FONT_MAN_GUARD
+        if (!face || face->num_faces != 1 || face->face_index != 0)
+            return {};
+        #ifdef LOAD_TTF_FONTS_ONLY
+        if (name.pos(cs8(".ttf")) < 0 && name.pos(cs8(".TTF")) < 0)
+            return {};
+        #endif
+        auto def = std::make_shared<LVFontFace>();
+        if (!inspectFileFace(name, 0, face, *def))
+            return {};
+        return def;
+    }
+
+    bool RegisterInspectedFont(const LVFontFace& face) override
+    {
+        FONT_MAN_GUARD
+        return tryRegisterFace(face);
+    }
+
     bool RegisterFont( lString8 name ) override
     {
         FONT_MAN_GUARD
@@ -9244,49 +9439,11 @@ public:
                 ft_error_trace(__func__, "FT_New_Face", error);
                 break;
             }
-            bool scal = FT_IS_SCALABLE( face );
-            bool charset = checkCharSet( face );
-            if (!charset) {
-                if (FT_Select_Charmap(face, FT_ENCODING_UNICODE)) // returns 0 on success
-                    // If no unicode charmap found, try symbol charmap
-                    if (!FT_Select_Charmap(face, FT_ENCODING_MS_SYMBOL))
-                        // It has a symbol charmap: consider it valid
-                        charset = true;
-            }
-
-            //bool monospaced = isMonoSpaced( face );
-            if ( !scal || !charset ) {
-                CRLog::debug("    won't register font %s: %s",
-                    name.c_str(), !charset?"no mandatory characters in charset" : "font is not scalable");
-                if ( face ) {
-                    FT_Done_Face( face );
-                    face = NULL;
-                }
-                break;
-            }
             int num_faces = face->num_faces;
-
-            lString8 familyName( ::familyName(face) );
-            css_font_family_t fontFamily = css_ff_sans_serif;
-            if (face->face_flags & FT_FACE_FLAG_FIXED_WIDTH) fontFamily = css_ff_monospace;
-            int weight = getFontWeight(face);
-            bool italicFlag = ( face->style_flags & FT_STYLE_FLAG_ITALIC ) ? true : false;
             LVFontFace def;
-            def.file_path  = name;
-            def.face_index = index;
-            def.is_italic  = italicFlag;
-            def.css_family = fontFamily;
-            def.typeface   = familyName;
-            // Any width info is in the family name (see familyName()); a variable font's
-            // wdth axis, if any, is read by inspectFTFace() and overrides this default.
-            inspectFTFace(face, def, weight, css_fwd_normal);
-            #if (DEBUG_FONT_MAN==1)
-                if ( _log )
-                    fprintf(_log, "registering font: (file=%s[%d], weight=%d, italic=%d, family=%d, typeface=%s)\n",
-                        def.file_path.c_str(), def.face_index, weight,
-                        def.is_italic?1:0, (int)def.css_family, def.typeface.c_str());
-            #endif
+            bool accepted = inspectFileFace(name, index, face, def);
             if ( face ) { FT_Done_Face( face ); face = NULL; }
+            if (!accepted) break;
             if (!tryRegisterFace(def)) return false;
             res = true;
             if ( index>=num_faces-1 ) break;
@@ -9431,7 +9588,8 @@ public:
     }
     virtual LVFontRef GetFont(int size, int weight, bool italic, css_font_family_t family, lString8 typeface,
                                 int features, int documentId, bool useBias=false,
-                                const LVFontVariations* /*variations*/=NULL, int /*docFragmentIdx*/=-1)
+                                const LVFontVariations* /*variations*/=NULL, int /*docFragmentIdx*/=-1,
+                                LVFontStyleContext* /*styleContext*/=nullptr)
     {
         LVFontDef * def = new LVFontDef(
             lString8::empty_str,
@@ -9564,7 +9722,8 @@ public:
     }
     virtual LVFontRef GetFont(int size, int weight, bool bitalic, css_font_family_t family, lString8 typeface,
                                 int features=0, int documentId=-1, bool useBias=false,
-                                const LVFontVariations* /*variations*/=NULL, int /*docFragmentIdx*/=-1)
+                                const LVFontVariations* /*variations*/=NULL, int /*docFragmentIdx*/=-1,
+                                LVFontStyleContext* /*styleContext*/=nullptr)
     {
         int italic = bitalic?1:0;
         if (size<8)

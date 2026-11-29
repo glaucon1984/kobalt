@@ -2,6 +2,7 @@
 
 - Hold a word for 500 ms to look it up in an installed dictionary. The definition opens in a sheet across the screen, on the half away from the word. On a screen shorter than 3.4 inches, the sheet grows to up to 62% of the height so a definition has room, but it never covers the word.
 - Dictionary lookup accepts individual Han characters in Chinese and Japanese text. It uses Unicode boundaries, not a Japanese morphological dictionary, so it does not infer compound words.
+- Hold a word in a definition until it is outlined, then release to look it up in the same sheet. Tap Back to return to the previous definition, with its page and word selection restored. The original book selection stays in place while you move between definitions.
 
 - If the page or text layout changes during a hold, Kobalt discards the old lookup target.
   - The long hold does not turn a page or open the reading menu; release and hold the word on the new page. A decoded image that leaves the text layout unchanged preserves the hold and any word selection already in progress.
@@ -10,6 +11,8 @@
 The definition opens first unless Plugin answers first is on. [Lua plugins](../plugins.md) are asked about the same word at the same time and never delay it. Each plugin that answers adds an entry, named after the plugin, under a Plugins heading at the end of the dictionary chooser, and a dot appears at the top right of the chooser's dictionary icon. Only that button is redrawn, so the definition keeps its pixels. Choosing a plugin entry shows its card in the sheet, with the chooser and close in its header. Choosing the dictionary that was shown returns to the same definition without looking it up again, and choosing another dictionary looks the word up in it as usual. The chooser always lists the definition the sheet opened with, even without an installed dictionary. A plugin choice is never saved: every lookup opens on the definition. A submitted edit asks the plugins again for the new word.
 
 With Plugin answers first, in Settings > System > Plugins, a lookup opens on a plugin's card when a plugin answers the word. The sheet then stays closed while the plugins are asked, for at most 300 ms, and opens on the card of the first plugin that answers, so the definition is never drawn. The chooser marks the plugin and leads to the definition, which was looked up when the sheet opened. A word that no plugin answers opens on its definition as soon as the last plugin has returned. When the 300 ms pass first, the sheet opens on the definition and a card that arrives later joins the chooser as usual. A submitted edit follows the same rule: the sheet keeps its content until the new word's card or definition is ready. A page tap, a new selection, hiding or suspension during the wait ends the lookup. The choice is off by default, applies when Settings closes, and changes nothing while no plugin of the open book answers lookups. A card that arrives after the sheet closed, the page changed, a new word was selected or the app was suspended is dropped.
+
+A word held inside a definition opens on its own definition at once, also with Plugin answers first, and plugins are asked about it as for any lookup, so their cards join the chooser. Back returns to the earlier definition and asks the plugins about that word again. A plugin's card has no word lookup of its own. Going back or holding a word gives up a lookup that still waits for a plugin.
 
 ## Downloaded dictionaries
 
@@ -55,3 +58,6 @@ With Plugin answers first, in Settings > System > Plugins, a lookup opens on a p
   - The book and checkbox button shows whether the current word is saved. Tap it to save or remove the word.
   - A brief message with a triangle pointing to the button confirms “Added to My Words!” or “Removed from My Words” after the change succeeds. It appears above the button when there is room, and below it otherwise.
   - Its triangle overlaps the button bar. On a narrow phone, these actions are in the lookup menu, and the message points to its menu button. Disabling My Words hides both actions and stops automatic saving. Existing saved words are kept.
+
+- My Words opens with larger word labels in the reading typeface. The word view uses two columns when the screen has room for both at your interface text size, and one column otherwise.
+  - Tap a word to open its definition, context and removal controls. Tap the list icon beside Sort for the detailed list, then the grid icon to switch back. The Words tab and All books share the choice while the reader is open.

@@ -22,7 +22,7 @@ public:
     quint64 generation() const;
     // Explicit bundles remain unavailable until this full check succeeds.
     // Run at storage lifecycle boundaries, on a worker, never on book opening.
-    bool verify(const std::function<bool()> &current = {});
+    bool verify(const std::function<bool()> &current = {}, const QString &releaseVersion = {});
     bool hasFilesystemRecoveryFiles() const;
     void invalidate();
     // Whether this optional asset, named as in the manifest such as
@@ -67,6 +67,8 @@ public:
     FontCopies(const FontCopies &) = delete;
     FontCopies &operator=(const FontCopies &) = delete;
     QString file(const QString &name, const QByteArray &bytes);
+    // Each path below this private directory starts with the SHA-256 of its contents.
+    QString directory() const;
 
 private:
     struct Data;

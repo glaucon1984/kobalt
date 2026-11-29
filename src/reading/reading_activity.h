@@ -38,7 +38,7 @@ struct MonthBooks
     // The first day of the month.
     QDate month;
     qint64 milliseconds = 0;
-    // Most reading first.
+    // Most recently read first.
     QVector<BookTotal> books;
     // For a combined row, the individual copies read during this month.
     QHash<QString, QVector<BookTotal>> copies;
@@ -72,7 +72,7 @@ struct Summary
     qint64 totalMilliseconds = 0, averageSession = 0;
     int sessions = 0, daysRead = 0, daysSince = 0;
     int finished = 0, inProgress = 0, books = 0, booksThisMonth = 0;
-    int words = 0, wordsThisWeek = 0;
+    qint64 words = 0, wordsThisWeek = 0;
     // Newest month first. Hidden books are left out of the lists; their time
     // still counts everywhere else.
     QVector<MonthBooks> months;
@@ -90,7 +90,15 @@ struct Summary
     QVector<Milestone> milestones;
 };
 
+struct Caption
+{
+    qint64 todayMilliseconds = 0;
+    Streak current;
+};
+
 // `unsaved` holds the open book's daily totals that the records left out.
+Caption summarizeCaption(const ActivityRecords &records, const QDate &today,
+                         const QMap<QDate, qint64> &unsaved = {});
 Summary summarize(const ActivityRecords &records, const QDate &today,
                   const QMap<QDate, qint64> &unsaved = {});
 

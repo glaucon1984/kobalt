@@ -26,6 +26,10 @@ kobalt_local_engine()
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network Sql Sensors
     FbSupport EventDispatcherSupport ServiceSupport FontDatabaseSupport)
 
+# assets/ takes the pinned eBook Fonts archive from the dependency cache's downloads/, the
+# cache that tools/rebuild-deps.sh publishes the dependency set into.
+include("${KOBALT_ROOT}/dependencies/cache.cmake")
+set(KOBALT_DEPENDENCY_CACHE "/work/dependency-cache" CACHE PATH "Shared dependency cache (downloads/ holds the pinned source archives)")
 add_subdirectory("${KOBALT_ROOT}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
 set(source "${KOBALT_ROOT}/src")
 file(READ "${KOBALT_ASSETS}/manifest.json" assets)

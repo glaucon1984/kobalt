@@ -31,6 +31,7 @@ enum class Field {
     PageTurnTime,
     ChapterLoadTime,
     BookStatus,
+    BookPagesLeft,
 };
 // Every field, for reading saved layouts.
 inline constexpr Field fields[] = {
@@ -41,18 +42,19 @@ inline constexpr Field fields[] = {
     Field::ChapterTimeLeft,  Field::BookTimeLeft,    Field::ChapterPercent,
     Field::BookPercent,      Field::BatteryWarning,  Field::BatteryPercentOnly,
     Field::PageTurnTime,     Field::ChapterLoadTime, Field::BookStatus,
+    Field::BookPagesLeft,
 };
-// The fields a slot offers, grouped: the book, the chapter, the whole book,
-// the device, the fields that need a description to explain them, then the
-// performance times.
+// The picker groups book details, the chapter and pages left, whole-book
+// progress, device fields, described fields and performance times.
 inline constexpr Field choosableFields[] = {
-    Field::Nothing,        Field::BookTitle,          Field::Author,
-    Field::Chapter,        Field::ChapterPage,        Field::ChapterPagesLeft,
-    Field::ChapterPercent, Field::ChapterAndPage,     Field::BookPage,
-    Field::BookPercent,    Field::TitleAndPage,       Field::Time,
-    Field::BatteryPercent, Field::BatteryPercentOnly, Field::Battery,
-    Field::BatteryWarning, Field::ChapterTimeLeft,    Field::BookTimeLeft,
-    Field::PageTurnTime,   Field::ChapterLoadTime,    Field::BookStatus,
+    Field::Nothing,       Field::BookTitle,      Field::Author,
+    Field::Chapter,       Field::ChapterPage,    Field::ChapterPagesLeft,
+    Field::BookPagesLeft, Field::ChapterPercent, Field::ChapterAndPage,
+    Field::BookPage,      Field::BookPercent,    Field::TitleAndPage,
+    Field::Time,          Field::BatteryPercent, Field::BatteryPercentOnly,
+    Field::Battery,       Field::BatteryWarning, Field::ChapterTimeLeft,
+    Field::BookTimeLeft,  Field::PageTurnTime,   Field::ChapterLoadTime,
+    Field::BookStatus,
 };
 
 // The performance fields. The picker offers them only in debug mode; a
@@ -89,8 +91,16 @@ inline constexpr Preset presets[] = { Preset::Default, Preset::AlternativeA, Pre
 // Both strips use the same sizes in 300 PPI pixels.
 inline constexpr int smallSize = 24, mediumSize = 26, largeSize = 28, maximumSize = 48;
 inline constexpr int maximumExtraHeight = 48;
+inline constexpr qreal greyscaleOpacity = 0.60;
 inline constexpr int offSize = smallSize - 1;
 int legacySize(const QString &value);
+
+struct SlotOptions
+{
+    bool uppercase = false;
+    bool alignToMargin = false;
+    bool greyscale = false;
+};
 
 // Resolved slot configuration and independent text sizes.
 struct Layout
@@ -101,6 +111,10 @@ struct Layout
     bool headerEnabled = true, footerEnabled = true;
     // Each slot chooses its own case.
     std::array<bool, slotCount> uppercase{ { true, true, true, true, true, true } };
+    std::array<bool, slotCount> alignToMargin{};
+    std::array<bool, slotCount> greyscale{};
+    SlotOptions slotOptions(int slot) const;
+    void setSlotOptions(int slot, SlotOptions options);
     bool progressBar = true;
     // The bar sits along the bottom edge, or along the top edge when this is set.
     bool progressBarTop = false;
@@ -184,6 +198,7 @@ struct Values
     // are known. chapterPercentTenths is the same for the chapter, or
     // negative when it is not known.
     int percentTenths = -1, chapterPercentTenths = -1;
+    bool chapterPagesPending = false;
     int battery = -1;
     bool charging = false;
     // False on hosts that hide device status, such as the desktop app. It

@@ -8,7 +8,7 @@
 #include "platform/api/light_controls.h"
 #include "ui/style/metrics.h"
 #include "ui/style/styles.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
 #include <QHideEvent>
 #include <QHBoxLayout>
 #include <QPainter>
@@ -50,18 +50,10 @@ protected:
 };
 } // namespace
 
-// Slider step in percent from the host's warmth resolution: ten stops where the light has ten
-// levels (Kobo), one percent where it has a hundred (PocketBook).
-static int warmthPercentStep(const LightControls &light)
-{
-    const int range = qMax(1, light.warmthMaximum() - light.warmthMinimum());
-    return qBound(1, qRound(100.0 * qMax(1, light.warmthStep()) / range), 10);
-}
-
 LightPanel::LightPanel(LightControls &light, QWidget *parent)
     : ui::Panel(parent, Qt::BottomEdge), light(light)
 {
-    setObjectName("rrLightPanel");
+    setObjectName("lightPanel");
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, metrics::control::border, 0, 0);
     outer->setSpacing(0);
@@ -83,7 +75,7 @@ LightPanel::LightPanel(LightControls &light, QWidget *parent)
                                  : "light_panel.automatic_brightness_description"),
             this);
 #endif
-    automaticBrightness->setObjectName("rrAutomaticBrightness");
+    automaticBrightness->setObjectName("automaticBrightness");
 #ifdef KOBALT_POCKETBOOK
     automaticWarmth = new ui::DescribedOption(
             strings::get("light_panel.automatic_warmth_pocketbook"),
@@ -93,10 +85,10 @@ LightPanel::LightPanel(LightControls &light, QWidget *parent)
             new ui::DescribedOption(strings::get("light_panel.automatic_warmth"),
                                     strings::get("light_panel.automatic_warmth_description"), this);
 #endif
-    automaticWarmth->setObjectName("rrAutomaticWarmth");
+    automaticWarmth->setObjectName("automaticWarmth");
     darkMode = new ui::DescribedOption(strings::get("settings.dark_mode"),
                                        strings::get("settings.night_mode_description"), this);
-    darkMode->setObjectName("rrLightDarkMode");
+    darkMode->setObjectName("lightDarkMode");
     darkMode->hide();
     connect(darkMode, &QCheckBox::clicked, this, [this](bool enabled) {
         if (darkModeChanged)
@@ -125,20 +117,19 @@ LightPanel::LightPanel(LightControls &light, QWidget *parent)
         this->light.setAutomaticWarmth(enabled);
         refreshValues();
     });
-    brightnessSlider = ui::sliderRow(this, rows, "rrBrightness", "rrBrightnessValue",
-                                     strings::get("light_panel.brightness"), "rrBrightnessLess",
-                                     "rrBrightnessMore", 0, 100, 1, {}, {}, "%");
+    brightnessSlider = ui::sliderRow(this, rows, "brightness", "brightnessValue",
+                                     strings::get("light_panel.brightness"), "brightnessLess",
+                                     "brightnessMore", 0, 100, 1, {}, {}, "%");
     brightnessSlider->setMarkers({ 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 });
-    warmthSlider = ui::sliderRow(this, rows, "rrWarmth", "rrWarmthValue",
-                                 strings::get("light_panel.warmth"), "rrWarmthLess", "rrWarmthMore",
-                                 0, 100, warmthPercentStep(light), {}, {}, "%");
-    if (warmthPercentStep(light) >= 10)
-        warmthSlider->setMarkers({ 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 },
-                                 ui::SettingSlider::MarkerMode::Stops);
-    else
-        warmthSlider->setMarkers({ 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 });
-    brightnessValue = findChild<QLabel *>("rrBrightnessValue");
-    warmthValue = findChild<QLabel *>("rrWarmthValue");
+    const bool fineWarmth = light.hasFineWarmthAdjustment();
+    warmthSlider =
+            ui::sliderRow(this, rows, "warmth", "warmthValue", strings::get("light_panel.warmth"),
+                          "warmthLess", "warmthMore", 0, 100, fineWarmth ? 1 : 10, {}, {}, "%");
+    warmthSlider->setMarkers({ 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 },
+                             fineWarmth ? ui::SettingSlider::MarkerMode::Positions
+                                        : ui::SettingSlider::MarkerMode::Stops);
+    brightnessValue = findChild<QLabel *>("brightnessValue");
+    warmthValue = findChild<QLabel *>("warmthValue");
     warmthRow = ui::controlRowOf(warmthSlider);
     automaticRows = new QWidget(controls);
     auto *automaticSection = new QVBoxLayout(automaticRows);
@@ -155,14 +146,14 @@ LightPanel::LightPanel(LightControls &light, QWidget *parent)
     rows->addWidget(automaticRows);
     rows->addWidget(darkMode);
     swipeTip = new ui::InterfaceLabel(this);
-    swipeTip->setObjectName("rrLightSwipeTip");
+    swipeTip->setObjectName("lightSwipeTip");
     swipeTip->setWordWrap(true);
     ui::readerStyle(
             swipeTip,
             ui::styles::font(metrics::text::secondary)
                     + "font-style:italic;background:transparent;color:palette(placeholder-text);");
     swipeRow = new SwipeBand(this);
-    swipeRow->setObjectName("rrLightSwipeBand");
+    swipeRow->setObjectName("lightSwipeBand");
     ui::readerStyle(swipeRow, "QWidget{background:transparent;}");
     auto *tipLayout = new QHBoxLayout(swipeRow);
     tipLayout->setContentsMargins(
@@ -329,9 +320,9 @@ void LightPanel::refreshValues()
     if (warmth) {
         if (!warmthSlider->interacting()) {
             const int minimum = light.warmthMinimum(), range = light.warmthMaximum() - minimum;
-            const int step = warmthPercentStep(light);
+            const int step = warmthSlider->singleStep();
             const int percent = range > 0
-                    ? qRound(100.0 * (light.warmth() - minimum) / range / step) * step
+                    ? qRound((100.0 / step) * (light.warmth() - minimum) / range) * step
                     : 0;
             warmthSlider->setValue(qBound(0, percent, 100));
         }

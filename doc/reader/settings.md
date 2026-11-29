@@ -11,8 +11,8 @@ System starts with System integration, which contains Open books automatically i
 - Plugins follows Engine in System, before Developer. Use plugins is on by default; clearing it stops every plugin from loading in the next book. Plugin answers first is off by default; with it, a word that a plugin answers opens on the plugin's card instead of the definition, as [Dictionaries](dictionaries.md) describes, from the next lookup after Settings closes. Below it is one row per plugin folder, by plugin name, with its status: Running, Turned off, Stopped after 3 errors in this book, or Not loaded with the reason. A folder whose name does not match the plugin's id is listed by its folder name. Saved data left by a removed plugin appears as Not installed, has saved data. With no plugins, a note names the plugins folder on that device. Selecting a row opens a dialog with the plugin's description, version and folder, an Enabled checkbox, Delete saved data and Done. Delete saved data asks first and then removes the plugin's data for every book. A changed switch shows Changes apply when the next book opens; choices are saved when Settings closes and take effect when the next book opens. While a plugin thread from an earlier book is still running, the section shows a single note instead of the rows. See [Plugins](../plugins.md).
 
 - On Kobo, the System tab sits above About.
-  - Open books automatically in Kobalt uses the same preference as Kobo's Reading settings. A change in either place appears when the other settings page opens. Turning it off keeps the current book open and uses Kobo's reader for future library openings.
-  - Turning it off in Kobalt asks first: Have Kobo open books by default? The dialog explains that a long press offers Read with Kobalt. Cancel, or closing Settings without an answer, keeps it on.
+  - Open books automatically in Kobalt uses the same preference as the device’s Reading settings. A change in either place appears when the other settings page opens. Turning it off keeps the current book open and uses the built-in reader for future library openings.
+  - Turning it off in Kobalt asks “Open books in the built-in reader by default?” The dialog explains that a long press offers Read with Kobalt. Cancel, or closing Settings without an answer, keeps it on.
   - Turning it on, and the switch in Kobo's Reading settings, apply without a question. A failed save keeps the previous selection.
 
 - Settings uses section headings within Display, Controls, Defaults, Styling and System. Defaults contains new-book choices, fallback fonts and Restore defaults. Styling contains text spacing, page breaks, book normalization and Book content. Dictionaries keeps its existing installed and available groups; About keeps its identity and version block.
@@ -39,10 +39,11 @@ System starts with System integration, which contains Open books automatically i
 
 - Display: Modes comes first and contains [Zen Mode](interface.md#zen-mode), off by default, Dark Mode and Bold Mode.
   - Each row has an icon beside its title. Page layout contains Multiple columns in landscape mode. In Zen Mode, Settings shows a short page of its own instead of the tabs.
-  - Screen refresh controls how often the screen refreshes and whether page turns animate. Page animations apply only while reading in Kobalt; a handoff to Nickel uses Nickel's own page turns.
+  - Screen refresh includes the cleanup interval on Kobo and Kindle devices with refresh support, and on BOOX devices with a working refresh API. [Page turn refresh strength](display.md) appears on supported MediaTek Kobo and BOOX devices. Desktop shows both options for testing.
+  - Page animations apply only while reading in Kobalt. A handoff to Nickel uses Nickel's own page turns.
 - Controls: Navigation contains page navigation, hardware buttons when available, and tap zones.
-  - Each Controls row has an icon beside its title. Chapter List follows Navigation and contains Collapsible chapters. Links contains Tappable links. Annotations contains Highlighting, which chooses Toggleable annotation mode or Quick annotation mode; it is hidden when Annotations is hidden.
-  - Other sections contain the default menu style, Navigate panel button action and frontlight edge swipes. More accurate rendering includes the Navigate slider and book map.
+  - Each Controls row has an icon beside its title. Reading menu follows Navigation and contains Default menu style. Links contains Tappable links. Annotations contains Highlighting, which chooses Toggleable annotation mode or Quick annotation mode. The Annotations section is hidden when the feature is hidden.
+  - Chapter List follows Annotations and contains Collapsible chapters. Other sections contain the Navigate panel button action and frontlight edge swipes. More accurate rendering includes the Navigate slider and book map.
   - Hybrid rendering, until it has the whole book, shows a read-only position indicator, chapter buttons and adjacent page previews. Minimal annotation mode is hidden for now; saved preferences remain in effect.
 - Defaults: New Book contains Text for new books.
   - It opens the text preset grid with Book default, Same as last book (the default) and every text preset, each as a sample paragraph. It applies to books without saved text settings. Layout settings apply to all books.
@@ -63,12 +64,12 @@ System starts with System integration, which contains Open books automatically i
   - Sleep and wake contains sleep-screen privacy, the sleep and power-off design, the session timeout, and the supported Wi-Fi power control.
   - Nitpicks contains Show sideloaded fonts first, Time remaining format, Progress percentages and Do not show book cover while opening.
   - User interface contains Hide labels in tabs and Theming.
-  - Theming opens at full width with Detailed configuration, Primary typography and Secondary typography sections. The preset row and picker show the same font, icon and color sample. Classic uses IBM Plex Sans and grayscale. Playful uses Kalam and pastel tiles. Notebook uses Playpen Sans with colored glyphs.
-  - Color themes and theme presets are paused: every theme draws in grayscale, Theming offers neither Theme preset nor Color theme, and saved choices are kept for when they return. A saved preset still applies its typefaces and icons, and the Theming row shows it as Custom. Icon styles keep their colors.
-  - Detailed configuration lets you choose the icon style, main typeface, monospace typeface, and header and footer typeface and weight.
+  - Theming opens at full width with Visual style, Primary typography and Secondary typography sections. Back returns to the System page where you opened Theming. The preset row and picker show the same font, icon and color sample. Classic uses IBM Plex Sans and grayscale. Playful uses Kalam and pastel tiles. Notebook uses Playpen Sans with colored glyphs.
+  - Color themes and theme presets are paused: every theme draws in grayscale, Theming offers neither Theme preset nor Color theme, and saved choices are kept for when they return. A saved preset still applies its typefaces and icons, and the Theming row shows it as Custom. Tab icon colors are set separately.
+  - Icon Style offers Plain, Tiles, Rings, Soft disc, Keyline and Inset badge. Icon Color starts at Monochrome. The other choices are Default, Color Variety, Nickel Red and Nickel Blue. Default uses Nickel Red on color Kobo readers, Nickel Blue on color Tolino readers and regular blue on other color displays. The selection applies to the main reader and Settings tabs. Toolbars, chapter arrows and library controls keep the selected style in grayscale. On black-and-white screens, Icon Color shows Monochrome and the picker is disabled. The Icon color row and picker show one dot for a single color or three dots for Color Variety.
     - See [Fonts](typography.md#fonts) for the interface typeface sections. The font button in Customize header and footer opens the same picker. Each palette has light and dark colors for interface text, dividers and section headers.
     - The reading header and footer use the same paper color as the page.
-  - Changes appear immediately. A choice that changes the interface fonts restyles every control, so Applying theme... shows with a progress bar until it is done. Editing the icon style or sans-serif typeface updates the Custom preset. The monospace typeface and header and footer settings apply across presets. Close Settings to save.
+  - Changes appear immediately. A choice that changes the interface fonts restyles every control, so Applying theme... shows with a progress bar until it is done. Editing the icon style, icon color or sans-serif typeface updates the Custom preset. The monospace typeface and header and footer settings apply across presets. Close Settings to save.
   - Header & footer UI weight defaults to +2 synthetic thickness steps, with 0, +4, +6 and +8 also available.
     - The choices read Lighter · 0 and Heavier · +2 through +8. Each choice shows SAMPLE TEXT in the selected header and footer font at the current header size. It does not change glyph spacing or book text.
     - Default restores the bundled fonts. These choices do not change the book font.
@@ -82,7 +83,7 @@ System starts with System integration, which contains Open books automatically i
     - Choosing a custom dictionary font adds another 20 percent to the automatic line height at every size, including its preview. Existing wider dictionary spacing is preserved. Changes apply across books when Settings closes.
     - The selected word in the dictionary header keeps the book font.
   - Hide labels in tabs sits at the top of User interface. It hides the bottom tab labels and centers their icons while retaining their size and accessible names. Unsupported options remain visible and explain why they are disabled.
-- About: version and Qt build, such as "Version 1.0-beta.1 (Qt5)", the short commit of the sources, with `*` when they had uncommitted changes, the description of Blaze and acknowledgments.
+- About: version, such as **v1.0** (beta 11), followed by the Qt major version and platform on a smaller line, the short commit of the sources, with `*` when they had uncommitted changes, acknowledgments and an author credit.
 
 ## Settings dialogs and formatting
 
@@ -101,16 +102,16 @@ System starts with System integration, which contains Open books automatically i
 ## Hide unneeded features
 
 - System > Feature visibility > Hidden features follows System integration.
-  - It shows the hidden feature names, or None. It opens the Hide unneeded features checklist. Navigation and Stats come first. Activity sits under Stats. Next are the toolbar features KOSync, Annotations and Bookmarks, followed by Highlight links and My Words.
+  - It shows the hidden feature names, or None. It opens the Hide unneeded features checklist. Navigation and Stats come first. Activity sits under Stats. Reading menu progress hides the strip above the reading menu tabs. Next are the toolbar features KOSync, Annotations and Bookmarks, followed by Highlight links and My Words.
   - Hiding Stats also hides Activity. Showing Stats again restores the separate Activity choice. Reading history continues in either case. Each row shows the feature icon on the left and its checkbox on the right. Tapping anywhere on the row toggles the checkbox.
   - Done accepts the checklist; Cancel or tapping outside discards its changes. Accepted items are hidden when Settings closes. The remaining toolbar actions and tabs fill the available space. Navigate and Stats choices also disappear from the default menu view selector.
-  - In Controls, hiding Navigate hides the Navigate panel section. Hiding both Navigate and Stats also hides the Reading menu section. An incompatible default menu view resets to None; related feature options return to their defaults. Unchecking an item restores its UI.
+  - In Controls, hiding Navigate hides the Navigate panel section. Minimal and Standard stay available under Default menu style. An incompatible default menu view resets to Minimal. Related feature options return to their defaults. Unchecking an item restores its UI.
 
 - Hiding Highlight links removes its reading-menu button and link count. Link taps still follow the Tappable links choice, and long presses still offer Follow link. Unchecking Highlight links restores the button on pages with links.
 
 - Bookmarks and annotations stay saved.
   - Existing highlighted text stays visible, but annotation controls are hidden. Bookmark ribbons, pins and corner taps are hidden with bookmarks. Hiding Stats also hides the elapsed-session message in the reading menu. Stats visibility does not change reading history or time estimates.
-  - KOSync is different: checking it cancels active sync work and stops manual, opening, periodic, sleep, wake and closing syncs. The account is retained. Kobo’s own sync is unaffected.
+  - KOSync is different: checking it cancels active sync work and stops manual, opening, periodic, sleep, wake and closing syncs. The account is retained. On Kobo and Tolino, the device’s own sync is unaffected.
 
 ## Light
 
@@ -125,8 +126,10 @@ System starts with System integration, which contains Open books automatically i
   - Edge gestures use the same setting as other platforms: swipe the left edge for brightness or the right edge for warmth. Cancelled brightness drags restore the original raw level. BOOX automatic light schedules are not exposed.
   - Regional refresh requests use REGAL for light-background text turns, GU for other partial updates and GC for requested cleanup. Physical refresh quality and unchanged header/footer behavior depend on the firmware and need device validation.
 
+- Other Android devices support screen brightness and, with a hardware-accelerated reader layer, software warmth. See [Screen brightness and warmth](android.md#screen-brightness-and-warmth).
+
 - Below the brightness and warmth controls, the Light panel offers Automatic brightness on Kobo devices with an ambient light sensor. It uses Nickel's saved sensor setting. Moving the brightness slider or swiping the left edge turns it off and stops any brightness animation already running. Cancelling a brightness gesture restores the original level and automatic-brightness setting.
-- On Kobo devices with adjustable warmth, Follow Kobo warmth schedule uses Nickel's saved automatic warmth setting, including when Kobalt opens for the first time. It follows the bedtime configured in Kobo settings. Manual warmth adjustments turn it off; checking it again resumes the schedule. Opening or closing the reader preserves the setting.
+- On Kobo and Tolino devices with adjustable warmth, Follow the device’s warmth schedule uses Nickel’s saved automatic warmth setting, including when Kobalt opens for the first time. It follows the bedtime configured in the device settings. Manual warmth adjustments turn it off; checking it again resumes the schedule. Opening or closing the reader preserves the setting.
 - Both options use the reader settings' checkbox and label size. A press on these options, or on Dark mode, does not fill the row gray; only the checkbox changes. They sit together in compact rows, with checkboxes on the left. A thin divider separates these options from the sliders and is hidden when neither option is supported.
 - Nickel keeps its normal sleep and power behavior.
 - The Light panel shows an italic edge-swipe tip with a hand icon above its controls when edge gestures are enabled. The tip sits in a light gray band across the panel, with space before the controls. The short hint fits on one line at six-inch widths.
@@ -139,20 +142,20 @@ System starts with System integration, which contains Open books automatically i
 - The page that you read after you close the panel follows real page breaks, so it can start a few lines earlier.
   - The copy does not appear when the space between the toolbar and the panel is too short for a readable page, such as on a phone in landscape. A tap in its space reaches the page and closes the panel.
 
-- The Light tab is shown only when the host can control the frontlight. Android has no Light tab.
+- The Light tab is shown when the host can control brightness.
 
 - A vertical swipe along the left edge changes brightness.
   - On devices with adjustable warmth, a vertical swipe along the right edge changes warmth, and turns off automatic warmth like Nickel's slider does.
   - Each edge zone is 13% of the page width, as in Nickel's reader.
     - Both swipes follow the finger at a constant rate: a third of the page height changes half the light range.
-    - Brightness changes round to the nearest whole percentage point, with half steps rounded away from zero in both directions on Qt5 and Qt6. Warmth swipes snap to 10% levels, using the nearest supported hardware step when a level is not available.
+    - Brightness and Android software warmth changes round to the nearest whole percentage point, with half steps rounded away from zero in both directions on Qt5 and Qt6. Hardware warmth swipes snap to 10% levels, using the nearest supported hardware step when a level is not available.
   - A popover with a three-pixel border at 300 ppi, scaled to the screen density, on every side shows the percentage and a bulb for brightness or a sun for warmth. The bulb fill follows brightness, with rays added at 30%, 50% and 80%. The warmth rays grow from dots at zero and become thicker at 80%.
   - After release, the final percentage stays visible for at least 1.5 seconds. Its removal requests one full-screen refresh to clear the frame from the page. Cancelling restores the original level and clears the frame with the same refresh.
-  - These swipes require host frontlight support; compatible BOOX Android hosts also support them.
+  - Brightness and warmth swipes each require support for their respective control.
   - Settings > Controls > Swipe along edges to adjust frontlight turns both swipes off; they are on by default. Its description names only the swipes that the device supports.
   - Light commands are queued ahead of pending paints and use the latest finger position. The pop-up updates after a 150 ms pause in movement, so it can follow behind the actual light level during a continuous swipe.
   - The separate Show frontlight gesture pop-up checkbox is on by default. Turn it off to keep adjusting brightness and warmth without showing or clearing the pop-up. Successful gestures still save the level, and cancellation still restores the original level and automatic setting. This choice does not disable the gestures or change platform support.
-  - The Light panel changes brightness and warmth through Nickel's own settings. Moving the warmth slider turns automatic warmth off, like Nickel's slider does. Follow Kobo warmth schedule turns it back on; bedtime stays in Kobo settings.
+  - The Light panel changes brightness and warmth through Nickel's own settings. Moving the warmth slider turns automatic warmth off, like Nickel's slider does. Follow the device’s warmth schedule turns it back on. The device settings control bedtime.
 
 - System > Engine contains Rendering engine.
   - Its Hybrid and More accurate choices are layout modes of Blaze. Closing Settings after a change reloads the publication at the current reading position.

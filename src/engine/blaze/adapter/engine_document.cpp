@@ -139,7 +139,7 @@ private:
 };
 
 // A white border and mostly white paper distinguish illustrations from dark artwork.
-// Check every visible source pixel so even a small colour accent prevents inversion.
+// Even a single visible colour accent prevents inversion.
 class IllustrationProbe : public LVImageDecoderCallback
 {
 public:
@@ -164,13 +164,17 @@ private:
     bool OnLineDecoded(LVImageSource *, int y, lUInt32 *pixels) override
     {
         ++lines;
+        if (!neutral)
+            return true;
         for (int x = 0; x < width; ++x) {
             const auto pixel = pixels[x];
             // CREngine uses an inverted alpha channel. Invisible RGB is irrelevant.
             const int transparency = pixel >> 24;
             if (transparency != 255
-                && (qRed(pixel) != qGreen(pixel) || qRed(pixel) != qBlue(pixel)))
+                && (qRed(pixel) != qGreen(pixel) || qRed(pixel) != qBlue(pixel))) {
                 neutral = false;
+                return true;
+            }
             const bool paper = transparency == 255
                     || (qRed(pixel) >= 245 && qGreen(pixel) >= 245 && qBlue(pixel) >= 245);
             ++total;
@@ -438,20 +442,35 @@ bool EngineDocument::initializeFonts()
         return false;
     if (!InitFontManager(lString8()))
         return false;
-    readingFonts = discoverReadingFonts(fonts_.sources);
+    if (!fonts_.contentAddressedFontDirectory.isEmpty())
+        fontMan->SetContentAddressedFontDirectory(
+                lString8(fonts_.contentAddressedFontDirectory.toUtf8().constData()));
+    QMap<QString, std::shared_ptr<const LVFontFace>> inspected;
+    readingFonts =
+            discoverReadingFonts(fonts_.sources, [&](const QString &file, FT_FaceRec_ *face) {
+                auto metadata = fontMan->InspectOpenFont(lString8(file.toUtf8().constData()), face);
+                if (metadata)
+                    inspected.insert(file, std::move(metadata));
+            });
     if (readingFonts.isEmpty()) {
         ShutdownFontManager();
         return false;
     }
-    for (const auto &font : readingFonts)
-        for (const auto &file : font.files)
-            if (!fontMan->RegisterFont(lString8(file.toUtf8().constData()))
+    for (const auto &font : readingFonts) {
+        for (const auto &file : font.files) {
+            const auto metadata = inspected.take(file);
+            const bool registered = metadata
+                    ? fontMan->RegisterInspectedFont(*metadata)
+                    : fontMan->RegisterFont(lString8(file.toUtf8().constData()));
+            if (!registered
                 && (font.origin == FontOrigin::Recommended
                     || font.origin == FontOrigin::Interface)) {
                 readingFonts.clear();
                 ShutdownFontManager();
                 return false;
             }
+        }
+    }
     // The generic monospace family for code, also under a chosen reading font,
     // and fallback faces for characters that a reading font lacks. The picker
     // offers script fallbacks when they match the document language.
@@ -732,8 +751,10 @@ void EngineDocument::activateFontParameters() const
     // CREngine shares font parameters across documents. Restore this document's
     // values before layout or drawing so previews cannot change another book.
     LVRendSetFontOpticalSize(opticalSizeAxis().available() ? opticalSize_ : 0);
-    LVRendSetBaseFontWeight(axis.available() ? (bionic_ == "off" ? axisWeight_ : axis.defaultValue)
-                                             : 400);
+    int baseWeight = axis.available() ? (bionic_ == "off" ? axisWeight_ : axis.defaultValue) : 400;
+    if (normalizeLightWeights_ && axis.available())
+        baseWeight = qMax(baseWeight, qMin(400, axis.maximum));
+    LVRendSetBaseFontWeight(baseWeight);
 }
 
 void EngineDocument::configure(QSize size, const QJsonObject &settings)
@@ -769,6 +790,7 @@ void EngineDocument::configure(QSize size, const QJsonObject &settings)
     hideNonlinearFragments_ = saved.value("hide_nonlinear_fragments").toBool(false);
     const auto normalization = appearance::normalizationSettings(saved);
     normalizeTextColors_ = normalization.value("normalize_text_colors").toBool();
+    normalizeLightWeights_ = normalization.value("normalize_light_weights").toBool();
     normalizePageMargins_ = normalization.value("normalize_page_margins").toBool();
     reduceChapterSpacing_ = normalization.value("reduce_chapter_spacing").toBool();
     verticalSpacing_ = appearance::verticalSpacingMode(saved.value("vertical_justification"));
@@ -880,6 +902,9 @@ void EngineDocument::configure(QSize size, const QJsonObject &settings)
     // CREngine's CSS pixel is 1/96 inch. The reading font and margins already
     // use physical screen pixels, so only CSS lengths and images scale here.
     properties->setInt(PROP_FONT_BASE_WEIGHT, LVRendGetBaseFontWeight());
+    properties->setInt(PROP_FONT_LIGHT_WEIGHTS,
+                       face_.isEmpty() && !normalizeLightWeights_ ? FONT_LIGHT_WEIGHTS_FALLBACK
+                                                                  : FONT_LIGHT_WEIGHTS_REGULAR);
     properties->setInt(PROP_RENDER_DPI, readingPpi.load());
     properties->setInt(PROP_RENDER_SCALE_FONT_WITH_DPI, 0);
     properties->setString(PROP_FALLBACK_FONT_FACES, lString8(fallbackFontFaces));
@@ -956,7 +981,7 @@ QString EngineDocument::author() const
 }
 
 QImage EngineDocument::coverImage(QSize maximumSize, const QString &preferredPath,
-                                  QString *usedPath) const
+                                  QString *usedPath, bool preferEmbedded) const
 {
     if (usedPath)
         usedPath->clear();
@@ -1039,6 +1064,14 @@ QImage EngineDocument::coverImage(QSize maximumSize, const QString &preferredPat
         diagnostic("cover-decode", {{"reason", "ok"}, {"detail", qint64(width) * height}}, false);
         return image;
     };
+    const auto embedded = [&] {
+        return engine_ ? decode(engine_->getCoverPageImageStream()) : QImage();
+    };
+    if (preferEmbedded) {
+        const auto image = embedded();
+        if (!image.isNull())
+            return image;
+    }
     if (!preferredPath.isEmpty()) {
         const auto image = decode(LVOpenFileStream(cre(preferredPath).c_str(), LVOM_READ));
         if (!image.isNull()) {
@@ -1047,7 +1080,7 @@ QImage EngineDocument::coverImage(QSize maximumSize, const QString &preferredPat
             return image;
         }
     }
-    return engine_ ? decode(engine_->getCoverPageImageStream()) : QImage();
+    return preferEmbedded ? QImage() : embedded();
 }
 
 QString EngineDocument::position() const
@@ -1242,6 +1275,8 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
             settings.value("hide_nonlinear_fragments").toBool(hideNonlinearFragments_);
     const bool normalizeTextColors =
             settings.value("normalize_text_colors").toBool(normalizeTextColors_);
+    const bool normalizeLightWeights =
+            settings.value("normalize_light_weights").toBool(normalizeLightWeights_);
     const bool normalizePageMargins =
             settings.value("normalize_page_margins").toBool(normalizePageMargins_);
     const bool reduceChapterSpacing =
@@ -1313,6 +1348,7 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
     // Outline thickness changes pixels only. Keep the formatted page and its anchors.
     const bool thicknessChanged = weight != weight_;
     const bool styled = normalizeTextColors != normalizeTextColors_
+            || normalizeLightWeights != normalizeLightWeights_
             || inpageFootnotes != inpageFootnotes_ || beautifierInitials != beautifierInitials_
             || beautifierSpacing != beautifierSpacing_ || beautifierIndent != beautifierIndent_
             || fallbackFaces != fallbackFaces_ || normalizePageMargins != normalizePageMargins_
@@ -1385,6 +1421,7 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
     opticalSize_ = opticalSize;
     bionic_ = bionic;
     darkMode_ = dark;
+    normalizeLightWeights_ = normalizeLightWeights;
     activateFontParameters();
     hideNonlinearFragments_ = hideNonlinear;
     normalizeTextColors_ = normalizeTextColors;
@@ -1577,6 +1614,9 @@ void EngineDocument::applyPublisherFontFallbacks()
     const auto families = QString("|%1|%2|||%3|%4||").arg(serif, sans, mono, mathFontFace);
     auto properties = LVCreatePropsContainer();
     properties->setString(PROP_FONT_FAMILY_FACES, lString8(families.toUtf8().constData()));
+    properties->setInt(PROP_FONT_LIGHT_WEIGHTS,
+                       publisher && !normalizeLightWeights_ ? FONT_LIGHT_WEIGHTS_FALLBACK
+                                                            : FONT_LIGHT_WEIGHTS_REGULAR);
     engine_->propsApply(properties);
     const auto fallback =
             fallbackFaces_[0].isEmpty() ? QString(defaultFontFace) : fallbackFaces_[0];
@@ -1647,7 +1687,7 @@ void EngineDocument::applyStyleSheet()
     }
     if (paragraphSpacing_ >= 0)
         overrides +=
-                QString("p[data-kobalt-paragraph=\"1\"] { margin-top:0 !important; margin-bottom:%1em !important; padding-top:0 !important; padding-bottom:0 !important; }\n")
+                QString("p[data-kobalt-paragraph-spacing=\"1\"] { margin-top:0 !important; margin-bottom:%1em !important; padding-top:0 !important; padding-bottom:0 !important; }\n")
                         .arg(paragraphSpacing_ / 100.0, 0, 'f', 2);
     if (paragraphIndent_ >= 0)
         overrides += QString("p[data-kobalt-paragraph=\"1\"] { text-indent:%1em !important; }\n")
@@ -2197,6 +2237,19 @@ const EngineDocument::ChapterIndex &EngineDocument::chapterIndex(ChapterIndex &i
     index.positions = std::make_shared<ChapterPositions>();
     index.links =
             toc ? tocChapters(index.positions.get()) : chapterPages(source, index.positions.get());
+    if (&index == &contentsIndex_ && windowFirst_ >= 0 && !index.links.isEmpty()) {
+        constexpr int noEntry = -1, several = -2;
+        index.spineChapters.fill(noEntry, spineItemCount_);
+        for (int i = 0; i < index.links.size(); ++i) {
+            const int item = spineItemIndex(index.links[i].position);
+            if (item < 0 || item >= spineItemCount_) {
+                index.spineChapters.clear();
+                break;
+            }
+            auto &chapter = index.spineChapters[item];
+            chapter = chapter == noEntry ? i : several;
+        }
+    }
     const auto &pointers = *index.positions;
     index.sorted = true;
     for (int i = 0; i < index.links.size(); ++i) {
@@ -2234,6 +2287,11 @@ QString chapterImage(ReaderSource &source, ldomNode *node)
     if (length <= 0 || length > maxWrapper || source.chapterImageProbes >= 128)
         return {};
     ++source.chapterImageProbes;
+    const auto previous = source.previousChapterImages.constFind(path);
+    if (previous != source.previousChapterImages.constEnd()) {
+        source.chapterImages.insert(path, previous.value());
+        return previous.value();
+    }
     QByteArray bytes;
     if (source.resources) {
         bytes = source.resources->readOptional(path, maxWrapper);
@@ -2300,6 +2358,8 @@ QString chapterImage(ReaderSource &source, ldomNode *node)
         if (xml.hasError())
             image.clear();
     }
+    if (bytes.isEmpty())
+        source.chapterImageReadFailed = true;
     source.chapterImages.insert(path, image);
     return image;
 }
@@ -2351,6 +2411,8 @@ void EngineDocument::setChapters(QVector<ChapterLink> contents, QVector<ChapterL
     externalChapters_ = !contents.isEmpty() || !graph.isEmpty();
     contents_ = std::move(contents);
     graph_ = std::move(graph);
+    if (full_)
+        full_->setChapters(contents_, graph_);
 }
 
 QVector<ChapterLink> EngineDocument::chapterPages(QVector<ChapterLink> links,
@@ -2376,26 +2438,35 @@ QVector<ChapterLink> EngineDocument::chapterGraph() const
 
 int EngineDocument::chapterEndPage(const ChapterLink &next) const
 {
-    if (columns_ == 1)
+    ldomXPointerEx position(engine_->getDocument()->createXPointer(cre(next.position)));
+    if (position.isNull())
         return next.page;
-    const auto pointer = engine_->getDocument()->createXPointer(cre(next.position));
-    const int column = pointer.isNull() ? -1 : engine_->getBookmarkPage(pointer, true);
-    // A chapter starting in the second column shares this screen with the
-    // preceding chapter. Round its exclusive end up before counting screens.
+    const int column = engine_->getBookmarkPage(position, true);
     if (column < 0)
         return next.page;
     const int screen = engine_->screenOfColumn(column);
-    return screen + (engine_->firstColumn(screen) != column);
+    // A chapter starting in the second column or below earlier text
+    // shares its first screen with the preceding chapter.
+    const bool shared = engine_->firstColumn(screen) != column
+            || (position.prevVisibleChar() && position.toPoint().y >= 0
+                && engine_->getBookmarkPage(position, true) == column);
+    return screen + shared;
 }
 
 ChapterSelection EngineDocument::chapterSelection(const QVector<ChapterLink> &links) const
 {
-    auto result = chapterAround(links, anchor_);
+    return chapterSelectionAt(links, anchor_, page());
+}
+
+ChapterSelection EngineDocument::chapterSelectionAt(const QVector<ChapterLink> &links,
+                                                    const QString &position, int page) const
+{
+    auto result = chapterAround(links, position);
     if (result.current >= 0) {
         const int first = links[result.current].page;
         const int last =
                 result.next < 0 ? pages() - 1 : qMax(first, chapterEndPage(links[result.next]) - 1);
-        result.page = qBound(1, page() - first + 1, last - first + 1);
+        result.page = qBound(1, page - first + 1, last - first + 1);
         result.pages = last - first + 1;
         estimateChapterPages(links, result);
     }
@@ -2517,8 +2588,61 @@ qint64 EngineDocument::chapterLoadMilliseconds() const
 
 ChapterProgress EngineDocument::chapterProgress() const
 {
+    return chapterProgressAt(anchor_, page());
+}
+
+ChapterProgress EngineDocument::chapterPageCount(const std::function<bool()> &current) const
+{
+    if (windowFirst_ < 0)
+        return {};
+    if (fullDocumentReady()) {
+        const int page = full_->pagesOf({ anchor_ }, false, nullptr, current).value(0, -1);
+        if (page >= 0) {
+            auto chapter = full_->chapterProgressAt(anchor_, page);
+            if (chapter.pages > 0) {
+                chapter.paging = ChapterProgress::Paging::Exact;
+                return chapter;
+            }
+        }
+    }
+    if (chapters().isEmpty())
+        return {};
+
+    const ChapterProgress pending{ {}, 0, 0, ChapterProgress::Paging::Pending };
+    // The chapter must start at the beginning of its item. A heading
+    // lower on the first screen of the next item can share that screen
+    // with this chapter, even when both anchors map to spine-start pages.
+    const int item = spineItemIndex(anchor_);
+    const auto &index = contentsIndex_;
+    const int entry = index.spineChapters.value(item, -1);
+    const int next = index.spineChapters.value(item + 1, -1);
+    if (entry < 0 || (next < 0 && item + 1 < spineItemCount_))
+        return pending;
+    const auto &map = pageMap();
+    if (!map.complete())
+        return pending;
+    const auto chapterStart = [&](int indexInContents) {
+        const auto &link = index.links[indexInContents];
+        return link.page >= 0 ? link.position
+                              : chapterBoundaryPosition(index.links, indexInContents);
+    };
+    QStringList starts{ chapterStart(entry) };
+    if (next >= 0)
+        starts.append(chapterStart(next));
+    for (int i = 0; i < starts.size(); ++i)
+        if (starts[i].isEmpty() || textFraction(item + i, starts[i], false, current) != 0)
+            return pending;
+    const auto bounds = chapterBookPages(starts, current);
+    if (bounds.value(0, 0) != qRound(map.pagesBefore(item)) + 1
+        || (next >= 0 && bounds.value(1, 0) != qRound(map.pagesBefore(item + 1)) + 1))
+        return pending;
+    return {};
+}
+
+ChapterProgress EngineDocument::chapterProgressAt(const QString &position, int page) const
+{
     const auto links = chapters();
-    const auto selected = chapterSelection(links);
+    const auto selected = chapterSelectionAt(links, position, page);
     if (selected.current >= 0) {
         auto title = links[selected.current].title.trimmed();
         if (title.isEmpty())
@@ -2526,7 +2650,7 @@ ChapterProgress EngineDocument::chapterProgress() const
         return { title, selected.page, selected.pages };
     }
     if (selected.next >= 0)
-        return { strings::get("reader.front_matter"), page() + 1,
+        return { strings::get("reader.front_matter"), page + 1,
                  qMax(1, chapterEndPage(links[selected.next])) };
     return {};
 }
@@ -2608,6 +2732,7 @@ QJsonObject EngineDocument::settingsState() const
               { "inpage_footnotes", inpageFootnotes_ },
               { "normalize_page_margins", normalizePageMargins_ },
               { "normalize_text_colors", normalizeTextColors_ },
+              { "normalize_light_weights", normalizeLightWeights_ },
               { "reduce_chapter_spacing", reduceChapterSpacing_ },
               { "vertical_justification", verticalSpacing_ },
               { "vertical_spacing_scope", verticalSpacingScope_ },

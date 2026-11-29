@@ -1,7 +1,8 @@
 #include "display_format.h"
 #include "support/diagnostics.h"
 #include "../display/annotation_damage.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
+#include "platform/api/reader_refresh.h"
 #include "refresh.h"
 #include "platforms/kobo/display/single_update.h"
 #include "engine/blaze/adapter/engine_document.h"
@@ -90,10 +91,8 @@ bool readerOwnsScreen()
 
 void setReaderRefreshWindow(QWidget *widget)
 {
-#ifdef KOBALT_PAGE_ANIMATIONS
     if (widget)
         installPageAnimationHook();
-#endif
     cancelPageAnimation();
     keyboardPixels.clear();
     readerWindow = widget;
@@ -140,14 +139,18 @@ void flushReader(QBackingStore *store, const QRegion &region, QWindow *target, c
         || !readerWindow->rect().contains(region.boundingRect())) {
         keyboardPixels.clear();
         if (readerWindow)
-            readerWindow->setProperty("reader_animation_direction", 0);
+            cancelRefreshAnimation(readerWindow);
         nativeFlush(store, region, target, offset, flags);
         return;
     }
+    const auto refresh = takeReaderRefresh(readerWindow);
+    const bool dark = readerWindow->property("reader_dark").toBool();
     // On MTK, every update of one reader paint is collected and sent as one
     // screen update when the flush ends; see singleUpdate.
     QList<QPair<QRegion, FlushFlags>> batch;
     const bool batching = refreshBackend(readerWindow) == RefreshBackend::Mtk;
+    const bool strongTurn =
+            batching && nextAnimationIoctl && refresh.strongPageTurn && !refresh.clean;
     auto submit = [&](const QRegion &damage, const FlushFlags &chosen) {
         if (batching)
             batch.append({ damage, chosen });
@@ -179,22 +182,14 @@ void flushReader(QBackingStore *store, const QRegion &region, QWindow *target, c
             nativeFlush(store, call.first, target, offset, call.second);
     } };
 
-    const int direction = readerWindow->property("reader_animation_direction").toInt();
-    readerWindow->setProperty("reader_animation_direction", 0);
-    const QRect progressUpdate = readerWindow->property("reader_progress_update").toRect();
-    readerWindow->setProperty("reader_progress_update", QRect());
-    const bool dark = readerWindow->property("reader_dark").toBool();
-    const bool pageTurn = readerWindow->property("reader_page_turn").toBool();
-    readerWindow->setProperty("reader_page_turn", false);
+    const int direction = refresh.animationDirection;
+    const QRect &progressUpdate = refresh.progressDamage;
+    const bool pageTurn = refresh.pageTurn;
     const bool navigationDismissal = readerWindow->property("reader_navigation_dismissal").toBool();
     readerWindow->setProperty("reader_navigation_dismissal", false);
-    // The reader asks for one full flash to clear ghosting: after the menu
-    // closes, and at some chapter starts. It replaces that turn's animation.
     const bool controlsOpening = readerWindow->property("reader_controls_opening").toBool();
     readerWindow->setProperty("reader_controls_opening", false);
-    const bool flash = readerWindow->property("reader_full_flash").toBool();
-    readerWindow->setProperty("reader_full_flash", false);
-    if (flash || (dark && !previousDark)) {
+    if (refresh.clean || (dark && !previousDark)) {
         keyboardPixels.clear();
         // Clear the entire panel, including UI remnants. Entering dark mode
         // always does this.
@@ -336,7 +331,8 @@ void flushReader(QBackingStore *store, const QRegion &region, QWindow *target, c
     };
     auto completedFlush = [&](const QRegion &damage, const FlushFlags &policies) {
         cancelPageAnimation();
-        if (direction && compatible && policies.size() == 1
+        const bool strongFullTurn = strongTurn && compatible && ordinaryControls;
+        if (!strongFullTurn && direction && compatible && policies.size() == 1
             && policies[0].second == ordinaryPolicy(dark)) {
             if (submitPageTransition(
                         store, readerWindow, direction, dark, ordinaryPolicy(dark),
@@ -349,22 +345,15 @@ void flushReader(QBackingStore *store, const QRegion &region, QWindow *target, c
                         }))
                 return;
         }
-        if (pageTurn && compatible && refreshBackend(readerWindow) == RefreshBackend::Mtk) {
-            const bool color = pageAnimationPanel() == AnimationPanel::Color;
-            const QRegion images =
-                    readerWindow->property(color ? "reader_image_repairs" : "reader_mono_repairs")
-                            .value<QRegion>()
-                    & readerWindow->rect();
-            // Large pictures and colour turn like Nickel: the reading waveform
-            // over the whole screen in full mode, which drives every non-white
-            // pixel without the GC16 flash. Other turns stay partial.
-            if (!images.isEmpty()
-                || (color && readerWindow->property("reader_colour_regions").toBool())) {
-                const QRect screen = readerWindow->rect();
-                submit(QRegion(screen),
-                       { { screen, ordinaryPolicy(dark) | bit(Qt::WA_KoboEpdScreenFlush) } });
-                return;
-            }
+        const bool fullScreenTurn = pageTurn && compatible
+                && refreshBackend(readerWindow) == RefreshBackend::Mtk
+                && pageNeedsFullUpdate(readerWindow, pageAnimationPanel() == AnimationPanel::Color);
+        // Strong sends a whole-screen reading update like a stock MediaTek turn.
+        if (strongFullTurn || fullScreenTurn) {
+            const QRect rect = readerWindow->rect();
+            submit(QRegion(rect),
+                   { { rect, ordinaryPolicy(dark) | bit(Qt::WA_KoboEpdScreenFlush) } });
+            return;
         }
         const bool plainControls =
                 !dark && readerWindow->property("reader_plain_controls").toBool();
@@ -519,7 +508,8 @@ void lookupReaderRefreshFlags(void *screen, quint64 &flags, const QRect &rect)
         flags |= quint64(1) << (Qt::WA_KoboEpdFlagDarkMode - Qt::WA_KoboEpdFlagsStart);
 }
 
-void textRefresh(QWidget *widget)
+namespace {
+void applyTextPolicy(QWidget *widget)
 {
     if (qobject_cast<QPushButton *>(widget))
         widget->setFocusPolicy(Qt::NoFocus);
@@ -533,14 +523,14 @@ void textRefresh(QWidget *widget)
                          widget->window()->property("reader_dark").toBool());
 }
 
-void coverRefresh(QWidget *widget)
+void applyCoverPolicy(QWidget *widget)
 {
-    textRefresh(widget);
+    applyTextPolicy(widget);
     widget->setAttribute(Qt::WA_KoboEpdUpdateModeHeuristic, false);
     widget->setAttribute(Qt::WA_KoboEpdUpdateModePartial);
 }
 
-void pageRefresh(QWidget *widget, bool clean, bool)
+void applyPagePolicy(QWidget *widget, bool clean)
 {
     const bool dark = widget->window()->property("reader_dark").toBool();
     pageWidget = widget;
@@ -554,6 +544,24 @@ void pageRefresh(QWidget *widget, bool clean, bool)
                              Qt::WA_KoboEpdUpdateModeFull })
         widget->setAttribute(mode, bool(chosen & bit(mode)));
     widget->setAttribute(Qt::WA_KoboEpdFlagDarkMode, dark);
+}
+} // namespace
+
+void requestRefresh(QWidget *widget, RefreshIntent intent)
+{
+    switch (intent) {
+    case RefreshIntent::UiText:
+        applyTextPolicy(widget);
+        break;
+    case RefreshIntent::Cover:
+        applyCoverPolicy(widget);
+        break;
+    case RefreshIntent::ReadingPage:
+    case RefreshIntent::ReadingText:
+    case RefreshIntent::CleanPage:
+        applyPagePolicy(widget, intent == RefreshIntent::CleanPage);
+        break;
+    }
 }
 } // namespace kobalt::platform
 

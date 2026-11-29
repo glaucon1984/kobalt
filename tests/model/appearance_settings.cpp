@@ -410,7 +410,13 @@ int main()
                                            { "minimal_annotation_mode", true },
                                            { "marks_sort", "newest" },
                                            { "future_option", 42 } });
-    require(hiddenFeatures.value("default_menu_view") == "none"
+    require(pageNavigation::menuView(appearance::cleanPreferences({}))
+                    == pageNavigation::MenuView::Minimal,
+            "New profiles did not default to the minimal menu");
+    const auto standardMenu = appearance::cleanPreferences({ { "default_menu_view", "none" } });
+    require(pageNavigation::menuView(standardMenu) == pageNavigation::MenuView::Standard,
+            "The former Default menu choice did not become Standard");
+    require(hiddenFeatures.value("default_menu_view") == "minimal"
                     && !hiddenFeatures.contains("navigation_bar_buttons")
                     && !hiddenFeatures.contains("dense_stats_chart")
                     && !hiddenFeatures.contains("minimal_annotation_mode")
@@ -557,7 +563,7 @@ int main()
             "Dictionary UI preferences invalidated the book layout");
     // Appearance settings decide the layout. The list must stay complete, because a
     // missing key would let a retained layout survive a changed setting.
-    require(appearance::keys.size() == 39, "The appearance keys changed without this check");
+    require(appearance::keys.size() == 40, "The appearance keys changed without this check");
     require(appearance::bookDefaults({}).value("paragraph_indent").toInt() == -1,
             "Paragraph indentation no longer defaults to Publisher");
     for (int percent : { -1, 0, 100, 300 }) {
@@ -711,6 +717,13 @@ int main()
     require(!preservedFull.value("normalize_text_colors").toBool()
                     && appearance::normalizationPreset(preservedFull) == "custom",
             "An old Full selection enabled the new opt-in color rule");
+    auto fullBeforeLightWeights = full;
+    fullBeforeLightWeights.remove("normalize_light_weights");
+    const auto preservedLightWeights = appearance::cleanPreferences(fullBeforeLightWeights);
+    require(!preservedLightWeights.value("normalize_light_weights").toBool()
+                    && preservedLightWeights.value("normalize_text_colors").toBool()
+                    && appearance::normalizationPreset(preservedLightWeights) == "custom",
+            "An old Full selection enabled the new light weight rule");
     for (bool enabled : { false, true }) {
         const auto migrated = appearance::cleanPreferences({ { "avoid_wasteful_styling", enabled },
                                                              { "beautifier_spacing", true },

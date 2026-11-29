@@ -1,6 +1,7 @@
 #include "engine/blaze/adapter/engine_document.h"
 
 #include "check.h"
+#include "epub_fixture.h"
 #include "reader_inputs.h"
 
 #include <QGuiApplication>
@@ -46,21 +47,12 @@ void open(kobalt::EngineDocument &model, const QByteArray &body, const QByteArra
           "<html xmlns='http://www.w3.org/1999/xhtml'><head><style>p{margin:0;text-indent:0}" + css
                   + "</style></head><body>" + body + "</body></html>" }
     };
-    QMap<QString, qint64> sizes;
-    for (auto it = data.cbegin(); it != data.cend(); ++it) {
-        sizes[it.key()] = it.value().size();
-    }
-    auto resources = std::make_shared<kobalt::ResourceCache>(
-            data.keys(),
-            [data](const QString &name, const kobalt::ResourceCache::Sink &sink, QString *) {
-                const auto bytes = data.value(name);
-                return sink(bytes.constData(), bytes.size());
-            },
-            std::make_shared<std::atomic_bool>(false));
+    const auto sizes = kobalt::test::resourceSizes(data);
+    auto resources = kobalt::test::memoryResources(data);
     saved["font_pixels"] = 32;
     saved["margin_pixels"] = 0;
-    saved["top_margin_pixels"] = 0;
-    saved["bottom_margin_pixels"] = 0;
+    saved["top_margin_pixels"] = saved.value("top_margin_pixels").toInt();
+    saved["bottom_margin_pixels"] = saved.value("bottom_margin_pixels").toInt();
     QString error;
     require(model.openResources(resources, sizes, size, saved, &error), qPrintable(error));
 }
@@ -74,6 +66,120 @@ QRect wordRect(kobalt::EngineDocument &doc, const QString &word)
     const auto rects = doc.rangeRects(hits.first().start, hits.first().end);
     require(!rects.isEmpty(), "Flex item has no selection bounds");
     return rects.first();
+}
+
+// Ignore blank space at page breaks, but compare every row of painted pixels in order.
+QVector<QImage> paintedRows(kobalt::EngineDocument &model)
+{
+    QVector<QImage> rows;
+    for (int page = 0; page < model.pages(); ++page) {
+        const auto image = model.image(page);
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                if (qGray(image.pixel(x, y)) < 128) {
+                    rows.append(image.copy(0, y, image.width(), 1));
+                    break;
+                }
+            }
+        }
+    }
+    return rows;
+}
+
+void inlineBoxAcrossPages()
+{
+    kobalt::readingPpi.store(96);
+    QByteArray rows;
+    for (int i = 1; i <= 12; ++i)
+        rows += "<tr><td>Row " + QByteArray::number(i)
+                + "</td><td><span>First line</span><br/>Second line</td></tr>";
+    const auto body = "<div class='wrapper'><table>" + rows + "</table></div>";
+    const QByteArray css = ".wrapper,td span{display:inline-block}td{vertical-align:top}";
+    const QJsonObject margins{ { "top_margin_pixels", 36 }, { "bottom_margin_pixels", 36 } };
+    kobalt::EngineDocument paged(kobalt::test::readerFonts()), whole(kobalt::test::readerFonts());
+    open(paged, body, css, margins, QSize(500, 420));
+    open(whole, body, css, margins, QSize(500, 3000));
+    require(paged.pages() >= 3 && whole.pages() == 1, "Inline table did not span the test pages");
+    const auto reference = paintedRows(whole);
+    require(!reference.isEmpty() && paintedRows(paged) == reference,
+            "Splitting an inline table repeated or lost painted rows");
+
+    kobalt::EngineDocument badge(kobalt::test::readerFonts());
+    open(badge, "<div><span>Glyph</span></div>",
+         "span{display:inline-block;font-size:1.6em;margin-top:-0.65em}", margins, QSize(500, 420));
+    const auto bounds = ink(badge.image(0));
+    require(!bounds.isEmpty() && bounds.top() < margins.value("top_margin_pixels").toInt(),
+            "A fitting inline box lost its overhang into the top margin");
+}
+
+void inlineVerseBreaks()
+{
+    QByteArray body = "<section><blockquote>";
+    for (int i = 0; i < 20; ++i)
+        body += "<p>Morning glides gently</p>";
+    body += "</blockquote></section>";
+    const QByteArray css = "section{text-align:center}blockquote{display:inline-block;"
+                           "max-width:80%;margin:3em auto 0;text-align:left;font-style:italic}";
+    kobalt::EngineDocument whole(kobalt::test::readerFonts());
+    open(whole, body, css, {}, QSize(500, 1800));
+    require(whole.pages() == 1, "Verse reference spans pages");
+    const auto reference = paintedRows(whole);
+    for (int height : { 284, 297, 313 }) {
+        kobalt::EngineDocument doc(kobalt::test::readerFonts());
+        open(doc, body, css, {}, QSize(500, height));
+        require(doc.pages() > 2, "Verse fixture fits on too few pages");
+        require(paintedRows(doc) == reference, "Paginating verse changed its painted rows");
+        for (int i = 0; i + 1 < doc.pages(); ++i) {
+            const auto page = doc.image(i);
+            const auto next = doc.image(i + 1);
+            require(ink(page.copy(0, page.height() - 1, page.width(), 1)).isEmpty()
+                            || ink(next.copy(0, 0, next.width(), 1)).isEmpty(),
+                    "Page break bisected a verse line");
+        }
+    }
+}
+
+void tallTableBreaks()
+{
+    kobalt::readingPpi.store(96);
+    QByteArray lines;
+    for (int i = 0; i < 13; ++i)
+        lines += "<p>Verse " + QByteArray::number(i) + "</p>";
+    const auto table = "<table><tr><td>" + lines + "</td></tr></table>";
+
+    struct Fixture
+    {
+        const char *name;
+        QByteArray body;
+        QByteArray css;
+    };
+
+    const Fixture fixtures[]{
+        { "inline-table", table, "table{display:inline-table}" },
+        { "wrapped-table", "<div>" + table + "</div>", "div{display:inline-block}" },
+        { "two-columns", "<table><tr><td>" + lines + "</td><td>" + lines + "</td></tr></table>",
+          "" },
+        { "short-cell", "<table><tr><td>" + lines + "</td><td>Header</td></tr></table>", "" }
+    };
+    for (const auto &fixture : fixtures) {
+        kobalt::EngineDocument whole(kobalt::test::readerFonts());
+        open(whole, fixture.body, fixture.css, {}, QSize(500, 1800));
+        require(whole.pages() == 1, "Reference table spans pages");
+        const auto reference = paintedRows(whole);
+        require(!reference.isEmpty(), "Table has no ink");
+        for (int h : { 264, 283, 305 }) {
+            kobalt::EngineDocument paged(kobalt::test::readerFonts());
+            open(paged, fixture.body, fixture.css, {}, QSize(500, h));
+            require(paged.pages() > 1, "Table fixture fits the page");
+            require(paintedRows(paged) == reference, "Page break lost or repeated table ink");
+            for (int page = 0; page + 1 < paged.pages(); ++page) {
+                auto a = paged.image(page), b = paged.image(page + 1);
+                require(ink(a.copy(0, h - 1, 500, 1)).isEmpty()
+                                || ink(b.copy(0, 0, 500, 1)).isEmpty(),
+                        fixture.name);
+            }
+        }
+    }
 }
 
 void flexRows()
@@ -163,12 +269,10 @@ void flexRows()
                     "width:80px;margin-right:4px")
                     == QRect(240, 0, 80, 32),
             "A reversed row preserves physical left and right margins");
-    require(redItem("flex", "justify-content:center", "width:64px",
-                    "width:80px;margin-left:auto")
+    require(redItem("flex", "justify-content:center", "width:64px", "width:80px;margin-left:auto")
                     == QRect(320, 0, 80, 32),
             "An auto margin absorbs free space before justification");
-    require(redItem("flex", "", "width:64px", "width:80px;margin:0 auto")
-                    == QRect(192, 0, 80, 32),
+    require(redItem("flex", "", "width:64px", "width:80px;margin:0 auto") == QRect(192, 0, 80, 32),
             "Two auto margins share the same line's free space equally");
     require(redItem("flex", "flex-direction:row-reverse", "width:64px",
                     "width:80px;margin-right:auto")
@@ -232,8 +336,8 @@ void flexRows()
     require(redItem("inline-flex", "gap:8px", "flex:0 0 64px", "flex:0 0 80px", true)
                     == redItem("inline-flex", "gap:8px", "width:64px", "width:80px", true),
             "Include fixed flex bases in an inline row's natural width");
-    require(redItem("inline-flex", "gap:8px", "flex:0 0 64px",
-                    "flex:0 0 80px;margin-left:auto", true)
+    require(redItem("inline-flex", "gap:8px", "flex:0 0 64px", "flex:0 0 80px;margin-left:auto",
+                    true)
                     == redItem("inline-flex", "gap:8px", "width:64px", "width:80px", true),
             "Auto margins contribute zero to an inline row's natural width");
     const auto fixed = redItem("inline-flex", "width:152px;gap:8px;vertical-align:top",
@@ -309,6 +413,9 @@ int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
     pageExcerptsKeepTheirLastLine();
+    inlineBoxAcrossPages();
+    inlineVerseBreaks();
+    tallTableBreaks();
     flexRows();
     const QByteArray svg =
             "<svg xmlns='http://www.w3.org/2000/svg' width='100%' height='100%' viewBox='0 0 200 100' preserveAspectRatio='xMidYMid meet'><rect width='200' height='100' fill='red'/></svg>";

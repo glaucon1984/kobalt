@@ -21,10 +21,22 @@ public:
     void setFont(const QFont &font);
     QFont font() const;
     void layout(int width, int pageHeight = 0, int minimumLineHeight = 0);
+    // Use the full page if the content fits. Otherwise lay it out with the
+    // shorter page height and return true. A nonpositive full height disables pagination.
+    bool layoutWithPager(int width, int pageHeight, int reducedHeight, int minimumLineHeight);
     int pages() const;
     int height() const;
     int naturalWidth() const;
     QVector<QRectF> lineRectangles() const;
+
+    struct Word
+    {
+        QString text;
+        QPair<int, int> range;
+    };
+
+    Word wordAt(const QPointF &point) const;
+    QVector<QRectF> rangeRectangles(QPair<int, int> range, const QRectF &clip) const;
     void draw(QPainter &painter, const QRectF &clip, const QPalette &palette) const;
 
 private:

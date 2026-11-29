@@ -79,6 +79,7 @@ struct ReaderFrame
     // Source identity of the painted page, independent of later slice preparation.
     QString pageStart, printedPage, printedPosition;
     qint64 totalWords = -1, mainWords = -1;
+    bool mainTextPagesEstimated = false;
     QString nativePosition, nativePositionError;
     QImage cover;
     QStringList fonts;
@@ -89,6 +90,7 @@ struct ReaderFrame
     QVector<double> chapterTicks;
     QVector<PageLink> links;
     ChapterSelection contentsSelection, graphSelection;
+    ChapterProgress chapterPageCount;
 };
 
 enum class RenderReason { Appearance, EnableBionic, DisableBionic, PageLayout };
@@ -181,8 +183,8 @@ public:
 
     QJsonObject resourceStats() const { return frame.resources; }
 
-    void openPreview(const ReaderSession &source, QSize size,
-                     std::function<void(QString)> finished);
+    void openPreview(const ReaderSession &source, QSize size, std::function<void(QString)> finished,
+                     std::function<void(ReaderSession &)> firstEdit = {});
     // `chapterMode`: 1 shows the chapter only, 0 the whole book, -1 keeps
     // what is shown. hybridChapterMode goes to the chapter when the
     // appearance changes and keeps what is shown otherwise.
@@ -470,6 +472,8 @@ public:
     QString displayPageLabel(int absolute, const QString &style) const;
     QString displayBookPosition(const QString &style) const;
 
+    bool mainPagesEstimated() const { return frame.mainTextPagesEstimated || bookPagesEstimated(); }
+
     int mainPages() const { return qMax(0, lastMainPage() - firstMainPage() + 1); }
 
     int mainPage() const { return bookPage() - firstMainPage(); }
@@ -575,7 +579,7 @@ public:
     void coverImage(QSize maximumSize, std::function<void(QImage)> finished,
                     QString preferredPath = {});
     void coverImage(QSize maximumSize, std::function<void(QImage, QFileInfo)> finished,
-                    QString preferredPath);
+                    QString preferredPath, bool preferEmbedded = false);
 
     void sleepOverlay(const QStringList &directories, std::function<void(QImage)> finished);
     // Lists the wallpapers and decodes one image for each entry of `wanted`, a
@@ -588,6 +592,8 @@ public:
     int chapterPage() const { return frame.state.value("chapter_page").toInt(); }
 
     int chapterPages() const { return frame.state.value("chapter_pages").toInt(); }
+
+    const ChapterProgress &chapterPageCount() const { return frame.chapterPageCount; }
 
     QStringList fontFaces() const { return frame.fonts; }
 
@@ -684,7 +690,18 @@ private:
     int pendingTurn = 0;
     bool loadingImage = false;
     bool preview_ = false;
-    bool openingPreview_ = false;
+
+    struct OpeningPreview
+    {
+        QSize size;
+        QStringList faces;
+        // A positive value is a pixel size. A negative value identifies a face
+        // in the immutable source catalog. Zero opens with the source settings.
+        std::atomic_int fontChoice{ 0 };
+        appearance::Patch fontEdit() const;
+    };
+
+    std::shared_ptr<OpeningPreview> openingPreview_;
     bool retiring = false;
     QHash<int, QString> printedScreenLabels_, printedChapterLabels_;
     quint64 printedLayout_ = 0;

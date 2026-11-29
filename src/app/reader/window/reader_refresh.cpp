@@ -1,5 +1,6 @@
 #include "reading/header_footer.h"
 #include "render/page_content.h"
+#include "platform/api/reader_refresh.h"
 #include "ui/controls/rows.h"
 #include "ui/controls/text.h"
 #include "ui/panel_timing.h"
@@ -46,7 +47,7 @@ void Reader::refreshRenderNotice()
             showNotice && !property("reader_dark").toBool() && pageTextOnly(page->image)
             ? busyNotice->progressUpdateRect(percent, text)
             : QRect();
-    setProperty("reader_progress_update", progressRect);
+    platform::setProgressRefresh(this, progressRect);
     busyNotice->setDelayedProgress(active, progress.elapsedMilliseconds, percent, text);
     if (active && !showNotice) {
         renderNoticeTimer.start(int(qMax<qint64>(1, 1000 - progress.elapsedMilliseconds)));
@@ -332,8 +333,9 @@ bool Reader::syncFontPicker()
 // footer's place until it clears.
 void Reader::showChapterText()
 {
-    page->cleanRefresh(false);
+    platform::requestRefresh(page, platform::RefreshIntent::ReadingPage);
     page->notice = !session->error().isEmpty() ? session->error() : session->imageWarning();
+    page->stripPageMargin = session->margin();
     const auto values = chromeValues(ChromeFields::Reading);
     for (int slot = 0; slot < kobalt::headerfooter::slotCount; ++slot)
         page->slotContents[slot] = kobalt::headerfooter::content(
@@ -547,10 +549,9 @@ void Reader::paintTurn()
     page->preparedDamage = session->damage();
     page->preparedFrom = session->damageFrom();
     // The Refresh the screen setting decides which turns flash.
-    ++pagesSinceFlash;
     const bool chapterStart = session->turnDirection() > 0 && session->chapterPage() == 1;
     const auto mode = kobalt::screenRefresh(preferences.value("screen_refresh").toString());
-    if (kobalt::refreshOnTurn(mode, pagesSinceFlash, chapterStart))
+    if (services.canScheduleScreenRefresh() && refreshCadence.pageTurn(mode, chapterStart))
         requestFlash(mode == kobalt::ScreenRefresh::Smart || mode == kobalt::ScreenRefresh::Chapter
                              ? "chapter"
                              : "pages");
@@ -559,7 +560,11 @@ void Reader::paintTurn()
                 "page-paint-start",
                 { { "render_id", double(session->renderId()) }, { "page", session->page() } },
                 false);
-    page->refreshContent(true, true);
+    const bool einkPreview = services.einkRefreshPreview && services.einkRefreshPreview();
+    page->refreshContent(
+            true, true,
+            pageTurnRefreshStrength(preferences.value(pageTurnRefreshStrengthKey).toString()),
+            einkPreview, einkPreview && hasColorDisplay());
     if (turnStarted.isValid() && kobalt::diagnosticsActive())
         kobalt::diagnostic("page-turn-painted",
                            { { "render_id", double(session->renderId()) },
@@ -923,10 +928,11 @@ void Reader::updateGraph()
     const bool volume = statsUseWholeVolume();
     const int pages = volume ? session->bookPages() : session->mainPages();
     const int page = volume ? session->bookPage() : session->mainPage();
-    chapterGraph->setProgress(session->chapterTitle(), session->chapterPage(),
-                              session->chapterPages(), nextPages, qBound(0, page, qMax(0, pages)),
-                              pages, session->statsPercent(volume), session->bookPagesEstimated(),
-                              publisherPagesEnabled());
+    chapterGraph->setProgress(
+            session->chapterTitle(), session->chapterPage(), session->chapterPages(), nextPages,
+            qBound(0, page, qMax(0, pages)), pages, session->statsPercent(volume),
+            volume ? session->bookPagesEstimated() : session->mainPagesEstimated(),
+            publisherPagesEnabled());
 }
 
 void Reader::updateBatteryIndicators(const BatteryStatus &battery)

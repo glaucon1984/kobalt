@@ -1522,3 +1522,69 @@ Device backup before the update, with the 0.12.0 package:
 `backups/era-lite-before-beta-10-20261122`.
 
 Tried on the Era Lite on 2026-11-23: it works. Released as 0.13.0.
+
+## Upstream develop 9f74370 merged for testing (2026-11-29, before beta 11)
+
+Upstream `develop` at `9f74370f` (159 commits past v1.0-beta.10, the manifest says
+`v1.0-beta.11`) merged into the port ahead of the beta 11 release, to keep working on it. Not
+committed and not released. What it brings: updates from inside the reader on Kobo and Android
+(Settings > About > Manage updates), a new layout of the Kobo package and profile, lookups of a
+word inside a dictionary definition with a way back, a grid for My Words, a standard reading
+menu with the book's progress, a page-turn refresh strength, per-slot header and footer options
+and pages left in the book, an opt-in for KOSync to jump ahead without asking, detection of the
+KOSync server type, Kindle support, and device-neutral wording. The checked-in eBook Fonts
+files are gone: the build takes them from a pinned archive. `rendering_version` is 27, so every
+book is paginated again once.
+
+Twenty conflicts. Nine files were the same as on the Kobo branch and took its resolution (the
+dictionary sheet, the Kobo host services, the desktop check lists, the Settings header, the
+plugin checks). The ones of the port:
+
+- **Widget names.** Upstream dropped the `rr` prefix from every object name and renamed some
+  widgets outright. The host finds widgets by name, so `host/host.cpp` follows: `readingPage`
+  (was `rrPage`), `readingMenuControlsTop` (`rrControlsTop`), `dictionaries`, `kosyncOpening`,
+  `kosyncChoice`, `kosyncManualPrompt` and `settingsPanel` (`rrGeneralSettings`). A name that
+  no longer matches fails silently: the full refresh after Settings or a KOSync dialog, the
+  Wi-Fi request of the dictionaries page, the power-button menu and the sleep-image refresh all
+  hang on these. The plugin widgets of the fork are renamed the same way (`settingsUsePlugins`,
+  `settingsPlugin...`, `dictionaryPluginMarker`).
+- **Refresh hooks.** `platform/api/kobo_refresh.h` became `display_refresh.h`: one
+  `requestRefresh(widget, intent)` replaces `textRefresh`, `coverRefresh` and `pageRefresh`.
+  `host/display.cpp` flashes for `RefreshIntent::CleanPage` and leaves the others to the
+  plugin's per-frame update, as before. The window properties the host consumes
+  (`reader_full_flash`, `reader_animation_direction`, `reader_page_turn`) keep their names;
+  `reader_page_turn` now holds a strength (0 none, 1 standard, 2 strong) where it held a flag.
+- **Warmth in 1 % steps.** Upstream added `LightControls::hasFineWarmthAdjustment()` for the
+  same purpose as the port's step derived from `warmthStep()`. The port's `warmthPercentStep`
+  and its snap in the light gesture are gone; the host's light adapter returns true. This is
+  the change that failed `desktop.lightGestureFeedback` on this branch.
+- **Device wording.** Upstream words the interface by `ReaderBrand` (Kobo, Tolino, other) and
+  says "your device" otherwise. The port's own texts stay behind `KOBALT_POCKETBOOK` where it
+  had them (the light schedules, the stock sleep screen, the wallpaper folder, the close
+  warning, which moved into `closeNowDetail()`); everything else reads as upstream's neutral
+  wording. A `PocketBook` brand in `ReaderBrand` would replace these guards.
+- **KOSync schedule.** Upstream's new row, Jump ahead automatically, follows the port's
+  "connects" descriptions of the sleep and close rows.
+- **Text renderer.** Upstream skips the layout cache for a hit test; the port's layout counter
+  counts before that.
+- **README.** Upstream rewrote it and moved the installation steps to `doc/installation.md`.
+  The fork's note, the PocketBook section and Install on PocketBook are put back into
+  upstream's text. Not reviewed.
+
+Build: `CMakeLists.txt` includes `dependencies/cache.cmake` and names the dependency cache
+(`/work/dependency-cache`), because `assets/` now takes the eBook Fonts archive from the
+cache's `downloads/`. The archive was placed there by checksum, as Lua, Brotli and libwebp were.
+`dependencies/manifest.json` and the patches did not move, so the dependency set
+(`32e53c5c4731d195`) was not rebuilt. Built in `kobalt-blaze` and `kobalt-pb-blaze` on the
+build host; the tree there is now brought in step by content, so files that did not change
+keep their times and the build stays incremental.
+
+The author test: the first build of this merge had upstream's `EngineDocument::author()` without
+the fork's change (several `<dc:creator>` entries joined with ", "), to see on the devices
+whether upstream draws several authors correctly by itself. It does not: the header's Author
+field shows the names with nothing between them. Nothing in `9f74370f` changes that path: the
+EPUB reader still joins the names with a line break and `author()` returns the text as it is.
+The fork's change is back in the second build and stays.
+
+Updates from inside the reader are not on the PocketBook: the host supplies no update check, so
+Settings > About shows no Manage updates.

@@ -27,12 +27,14 @@ QDate monthOf(const QDate &date)
 
 void add(BookTotal &total, const ActivitySession &session, qint64 milliseconds)
 {
-    if (!total.sessions) {
+    if (total.book.isEmpty()) {
         total.book = session.book;
         total.first = session.started;
     }
-    total.milliseconds += milliseconds;
-    ++total.sessions;
+    if (countsAsSession(session)) {
+        total.milliseconds += milliseconds;
+        ++total.sessions;
+    }
     total.first = qMin(total.first, session.started);
     total.last = qMax(total.last, session.observed);
 }
@@ -88,15 +90,11 @@ void visitHours(const ActivitySession &session, Visit visit)
         cursor = cursor.addMSecs(used);
     }
 }
-} // namespace
 
-Summary summarize(const ActivityRecords &records, const QDate &today,
-                  const QMap<QDate, qint64> &unsaved)
+QMap<QDate, qint64> readingDays(const ActivityRecords &records, const QDate &today,
+                                const QMap<QDate, qint64> &unsaved)
 {
-    Summary summary;
-    summary.today = today;
-    summary.hours = QVector<qint64>(24, 0);
-    summary.days = records.days;
+    auto days = records.days;
     // Old sessions can share an upgrade date with newly recorded time. Compare
     // them only with the anonymous totals from older builds.
     QMap<QDate, qint64> legacy, certain;
@@ -112,14 +110,48 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
     for (auto it = legacy.cbegin(); it != legacy.cend(); ++it) {
         const auto recorded = records.recordedDays.value(it.key());
         const auto anonymous = records.days.value(it.key()) - recorded;
-        summary.days[it.key()] =
+        days[it.key()] =
                 recorded + (anonymous ? qMax(anonymous, certain.value(it.key())) : it.value());
     }
     for (auto it = unsaved.cbegin(); it != unsaved.cend(); ++it)
-        summary.days[it.key()] += it.value();
+        days[it.key()] += it.value();
     // Nothing after today belongs to the summary, even after a clock change.
-    for (auto it = summary.days.begin(); it != summary.days.end();)
-        it = it.key() > today ? summary.days.erase(it) : std::next(it);
+    for (auto it = days.upperBound(today); it != days.end();)
+        it = days.erase(it);
+    return days;
+}
+
+Caption captionForDays(const QMap<QDate, qint64> &days, const QDate &today)
+{
+    Caption caption;
+    caption.todayMilliseconds = days.value(today);
+    const auto end = caption.todayMilliseconds >= readingDayMinimum ? today : today.addDays(-1);
+    for (auto date = end; days.value(date) >= readingDayMinimum; date = date.addDays(-1)) {
+        caption.current.first = date;
+        ++caption.current.days;
+    }
+    if (caption.current.days > 0)
+        caption.current.last = end;
+    return caption;
+}
+} // namespace
+
+Caption summarizeCaption(const ActivityRecords &records, const QDate &today,
+                         const QMap<QDate, qint64> &unsaved)
+{
+    return captionForDays(readingDays(records, today, unsaved), today);
+}
+
+Summary summarize(const ActivityRecords &records, const QDate &today,
+                  const QMap<QDate, qint64> &unsaved)
+{
+    Summary summary;
+    summary.today = today;
+    summary.hours = QVector<qint64>(24, 0);
+    summary.days = readingDays(records, today, unsaved);
+    const auto caption = captionForDays(summary.days, today);
+    summary.todayMilliseconds = caption.todayMilliseconds;
+    summary.current = caption.current;
 
     for (auto it = summary.days.cbegin(); it != summary.days.cend(); ++it) {
         summary.totalMilliseconds += it.value();
@@ -135,14 +167,11 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
     }
     if (summary.since.isValid())
         summary.daysSince = int(summary.since.daysTo(today)) + 1;
-    summary.todayMilliseconds = summary.days.value(today);
 
     const auto runs = streaks(summary.days);
     for (const auto &run : runs)
         if (run.days > summary.longest.days)
             summary.longest = run;
-    if (!runs.isEmpty() && (runs.last().last == today || runs.last().last == today.addDays(-1)))
-        summary.current = runs.last();
 
     const auto monday = weekStart(today);
     for (int day = 0; day < 7; ++day) {
@@ -180,16 +209,17 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
         if (date > today)
             continue;
         const auto group = groupFor.value(session.book);
-        if (!countsAsSession(session))
-            continue;
-        ++summary.sessions;
-        allBooks.insert(group);
+        const bool counted = countsAsSession(session);
         QMap<QDate, qint64> monthTime;
+        if (!counted)
+            monthTime.insert(monthOf(date), 0);
         bool readToday = false;
         visitHours(session, [&](const QDate &day, int hour, qint64 milliseconds) {
             if (day > today)
                 return;
             monthTime[monthOf(day)] += milliseconds;
+            if (!counted)
+                return;
             summary.hours[hour] += milliseconds;
             if (day == today) {
                 readToday = true;
@@ -200,19 +230,23 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
             if (day == summary.bestDayDate)
                 bestDayBooks.insert(group);
         });
-        if (readToday)
-            ++summary.todaySessions;
         const bool hidden = records.hidden.contains(session.book);
-        if (session.milliseconds > summary.longestSession) {
-            summary.longestSession = session.milliseconds;
-            summary.longestSessionDate = date;
-            summary.longestSessionTitle = hidden ? QString() : session.title;
-        }
         if (hidden)
             add(hiddenBooks[session.book], session, session.milliseconds);
         else
             for (auto month = monthTime.cbegin(); month != monthTime.cend(); ++month)
                 add(months[month.key()][session.book], session, month.value());
+        if (!counted)
+            continue;
+        ++summary.sessions;
+        allBooks.insert(group);
+        if (readToday)
+            ++summary.todaySessions;
+        if (session.milliseconds > summary.longestSession) {
+            summary.longestSession = session.milliseconds;
+            summary.longestSessionDate = date;
+            summary.longestSessionTitle = hidden ? QString() : session.title;
+        }
     }
     summary.todayBooks = todayBooks.size();
     summary.books = allBooks.size();
@@ -253,9 +287,10 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
         }
         std::sort(month.books.begin(), month.books.end(),
                   [](const BookTotal &left, const BookTotal &right) {
-                      return left.milliseconds != right.milliseconds
-                              ? left.milliseconds > right.milliseconds
-                              : left.title < right.title;
+                      if (left.last != right.last)
+                          return left.last > right.last;
+                      return left.title != right.title ? left.title < right.title
+                                                       : left.book < right.book;
                   });
         summary.months.append(month);
     }
@@ -280,12 +315,8 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
         }
     summary.inProgress = reading.size();
 
-    const qint64 weekStarted = QDateTime(monday, QTime(0, 0)).toMSecsSinceEpoch();
-    for (const qint64 created : records.words) {
-        ++summary.words;
-        if (created >= weekStarted)
-            ++summary.wordsThisWeek;
-    }
+    summary.words = records.words;
+    summary.wordsThisWeek = records.wordsThisWeek;
 
     const int hours = int(summary.totalMilliseconds / 3600000);
     // Each kind has a ladder of targets. Activity shows the next and the last
@@ -342,10 +373,9 @@ BookTotal bookTotal(const ActivityRecords &records, const QString &book, const Q
         if (session.book != book || localDate(session.started) > today)
             continue;
         latest = &session;
-        if (countsAsSession(session))
-            add(total, session, session.milliseconds);
+        add(total, session, session.milliseconds);
     }
-    if (total.sessions)
+    if (latest)
         describe(total, *latest, records);
     return total;
 }

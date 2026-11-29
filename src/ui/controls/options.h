@@ -58,6 +58,7 @@ public:
         int percent = -1;
         bool charging = false;
         bool halfSpaces = false;
+        qreal opacity = 1.0;
         TextDigits digits = TextDigits::Default;
         QFont sampleFont;
         int sampleWeight = -1;
@@ -66,8 +67,8 @@ public:
         {
             return battery == other.battery && percent == other.percent
                     && charging == other.charging && halfSpaces == other.halfSpaces
-                    && digits == other.digits && sampleFont == other.sampleFont
-                    && sampleWeight == other.sampleWeight;
+                    && opacity == other.opacity && digits == other.digits
+                    && sampleFont == other.sampleFont && sampleWeight == other.sampleWeight;
         }
     };
 
@@ -115,6 +116,7 @@ private:
     QFont labelFont() const;
     // Moves the title label to its place in the title line.
     void placeTitleLabel();
+    void placePreview();
 };
 
 // A pick-one list: a row per choice with a radio on the left, its label and
@@ -140,6 +142,7 @@ public:
     void setTwoColumns(bool enabled);
     int rowHeight(int width) const;
     int rowHeight(int index, int width) const;
+    QVector<int> rowHeights(int width) const;
     // Shows the next count choices in row-major order.
     void showRows(int first, int count);
     // A left-out row stays in options() but is never shown and takes no

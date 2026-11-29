@@ -452,15 +452,32 @@ int chapterSlicePages()
 
 int spineItemIndex(const QString &position, bool *atStart)
 {
-    static const QRegularExpression fragment(QStringLiteral("/DocFragment(?:\\[(\\d+)\\])?"));
-    const auto match = fragment.match(position);
-    if (atStart) {
-        const auto end = match.capturedEnd();
-        *atStart = match.hasMatch()
-                && (end == position.size()
-                    || (end + 2 == position.size() && position.endsWith(".0")));
+    static const auto fragment = QStringLiteral("/DocFragment");
+    const auto start = position.indexOf(fragment);
+    if (start < 0) {
+        if (atStart)
+            *atStart = false;
+        return -1;
     }
-    return match.hasMatch() ? qMax(1, match.captured(1).toInt()) - 1 : -1;
+    auto end = start + fragment.size();
+    int index = 0;
+    if (end < position.size() && position.at(end) == QLatin1Char('[')) {
+        const auto first = end + 1;
+        auto digit = first;
+        while (digit < position.size() && position.at(digit) >= QLatin1Char('0')
+               && position.at(digit) <= QLatin1Char('9'))
+            ++digit;
+        // Only a complete decimal subscript belongs to the fragment. An
+        // omitted or ill-formed subscript keeps the historical first item.
+        if (digit > first && digit < position.size() && position.at(digit) == QLatin1Char(']')) {
+            index = position.mid(first, digit - first).toInt();
+            end = digit + 1;
+        }
+    }
+    if (atStart)
+        *atStart = end == position.size()
+                || (position.size() - end == 2 && position.endsWith(QLatin1String(".0")));
+    return qMax(1, index) - 1;
 }
 
 static bool inspectMemoryArchive(const QByteArray &bytes, Publication &publication, QString *error)
@@ -594,7 +611,8 @@ QJsonObject EngineDocument::resourceStats() const
 bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size,
                                 const QJsonObject &saved, QString *error, OpeningProgress progress,
                                 OpeningResult *result, std::function<void()> coverReady,
-                                QSet<QString> skippedFonts, std::function<void()> cacheReady)
+                                QSet<QString> skippedFonts, std::function<void()> cacheReady,
+                                int widened)
 {
     DiagnosticOperation opening("engine-open", engineCancellationRequested);
     if (result)
@@ -768,6 +786,12 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
         return openSource(source_, size, first, error, std::move(progress), result,
                           std::move(coverReady), {}, std::move(cacheReady));
     }
+    // Without a result to report that fallback, a window beyond the spine is refused.
+    if (firstSpineItem >= 0 && firstSpineItem >= spineItems().size()) {
+        engine_.reset();
+        return fail(OpeningFailureKind::InvalidContent,
+                    strings::key("error.saved_reading_position_no_longer_exists"));
+    }
     if (coverReady)
         coverReady();
     source_->embeddedFonts = source_->parent ? source_->parent->embeddedFonts : embeddedFontCount();
@@ -885,14 +909,20 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
         && (firstSpineItem > 0 || windowLast_ + 1 < spineItemCount_)) {
         // A spine item can have no page: an empty file, or content that is
         // not shown. As a part of the whole book it adds nothing. Loaded
-        // alone it must not end the book: load it with the spine item
-        // beside it, on the side that the reader is going to.
+        // alone it must not end the book: load it with the spine items
+        // beside it, on the side that the reader is going to. The first
+        // two tries add one item each. Later ones add as many items as
+        // were added before, so a long run of empty items takes a few
+        // loads and calls, not one for each item.
+        const int step = qMax(1, widened);
         auto wider = saved;
         const bool forward = (emptyUnitDirection_ >= 0 && windowLast_ + 1 < spineItemCount_)
                 || firstSpineItem == 0;
-        wider["koblaze_first_spine_item"] = forward ? firstSpineItem : firstSpineItem - 1;
-        wider["koblaze_last_spine_item"] = forward ? windowLast_ + 1 : windowLast_;
-        return openSource(source_, size, wider, error, {}, result);
+        wider["koblaze_first_spine_item"] =
+                forward ? firstSpineItem : qMax(0, firstSpineItem - step);
+        wider["koblaze_last_spine_item"] =
+                forward ? qMin(spineItemCount_ - 1, windowLast_ + step) : windowLast_;
+        return openSource(source_, size, wider, error, {}, result, {}, {}, {}, widened + step);
     }
     if (!pages()) {
         engine_.reset();
@@ -984,6 +1014,17 @@ void EngineDocument::carryTextKnowledge(EngineDocument &next) const
         return;
     const auto &from = *source_;
     auto &to = *next.source_;
+    // The scan records source paths, including TOC anchors still awaiting resolution.
+    // A new layout of the same spine can use them without rereading its chapters.
+    if (from.boundaries.status == ReaderSource::Boundaries::Complete
+        && to.boundaries.status == ReaderSource::Boundaries::Unchecked && !from.parent && !to.parent
+        && from.fontIdentity == to.fontIdentity && spineItems() == next.spineItems()
+        && nonLinearSpineItems() == next.nonLinearSpineItems())
+        to.boundaries = from.boundaries;
+    // Reuse wrapper results in this layout's TOC order and with its own probe limit.
+    if (!from.parent && !to.parent && from.fontIdentity == to.fontIdentity
+        && !from.chapterImageReadFailed && to.chapterImages.isEmpty())
+        to.previousChapterImages = from.chapterImages;
     if (from.pageEstimate.map.items() == spineItemCount_) {
         // The weights that this book corrected, and the measured text.
         auto &map = next.pageMap();
@@ -1015,7 +1056,14 @@ void EngineDocument::carryTextKnowledge(EngineDocument &next) const
         to.selectionEndpoints = from.selectionEndpoints;
     merge(to.textFractions, from.textFractions);
     merge(to.textWordPrefixes, from.textWordPrefixes);
-    merge(to.linkTargets, from.linkTargets);
+    if (to.linkTargets.isEmpty())
+        to.linkTargets = from.linkTargets;
+    else {
+        for (auto it = from.linkTargets.cbegin();
+             it != from.linkTargets.cend() && to.linkTargets.size() < ReaderSource::maxLinkTargets;
+             ++it)
+            to.linkTargets.insert(it.key(), it.value());
+    }
     if (!to.searchTexts)
         to.searchTexts = from.searchTexts;
 }
@@ -1146,6 +1194,13 @@ bool EngineDocument::showSpineItems(int first, int last, QString *error)
     EngineSlowdownScope slowdown;
     if (!source_ || !engine_)
         return false;
+    // A position or link can name a spine item that the book does not have.
+    // A negative first item loads the whole book.
+    if (first >= 0 && (last < first || first >= spineItemCount_)) {
+        if (error)
+            *error = strings::get("error.saved_reading_position_no_longer_exists");
+        return false;
+    }
     if (adoptAhead(first, last)) {
         if (diagnosticsActive())
             diagnostic("engine-cache-reuse", { { "first_item", first }, { "last_item", last } },
@@ -1889,13 +1944,24 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
             if (!usable) {
                 // A build that stopped half-way leaves no half book in the
                 // cache file: writing it would hold up the work that gave
-                // the build up, and nothing could use it.
-                if (document->engine_ && document->engine_->getDocument())
-                    document->engine_->getDocument()->invalidateCacheFile();
+                // the build up, and nothing could use it. A book parsed
+                // here marks its new cache file dirty. A book opened from
+                // the cache keeps the file as it is: its parsed book is
+                // whole, and a layout that does not match is made again
+                // when the file is next opened. A write that started
+                // meanwhile has marked the file dirty already.
+                if (document->engine_ && document->engine_->getDocument()) {
+                    auto *book = document->engine_->getDocument();
+                    if (document->openedFromCache())
+                        book->setCacheFileStale(false);
+                    else
+                        book->invalidateCacheFile();
+                }
                 document.reset();
             }
             state->finish(std::move(document));
         });
+        build->thread->setStackSize(engineThreadStackBytes);
         build->thread->start();
         building_ = std::move(build);
     }
@@ -1929,6 +1995,8 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
                      { "from_cache", next->openedFromCache() },
                      { "parks", parks } },
                    false);
+    if (externalChapters_)
+        next->setChapters(contents_, graph_);
     full_ = std::move(next);
     fullKey_ = key;
     fullSize_ = size_;
@@ -2148,7 +2216,7 @@ bool EngineDocument::turnInWindow(int delta)
             bool moved = false;
             if (direction > 0) {
                 if (slices() && sliceEnd_ < spineItemText()) {
-                    sliceHistory_.append({ sliceFirst_, sliceForcedEnd_ });
+                    sliceHistory_.append({ sliceFirst_, sliceForcedEnd_, sliceExtra_ });
                     moved = layoutSlice(sliceEnd_);
                 } else
                     moved = showNextUnit();
@@ -2156,9 +2224,9 @@ bool EngineDocument::turnInWindow(int delta)
                 // A recorded start gives the same pages as before. Without
                 // one, the slice before must stop where this one starts.
                 const auto slice = sliceHistory_.isEmpty()
-                        ? qMakePair(qMax(0, sliceFirst_ - sliceSize()), sliceFirst_)
+                        ? SliceStart{ qMax(0, sliceFirst_ - sliceSize()), sliceFirst_, 0 }
                         : sliceHistory_.takeLast();
-                moved = layoutSlice(slice.first, slice.second);
+                moved = layoutSlice(slice.first, slice.forcedEnd, slice.extra);
             } else
                 moved = showPreviousUnit();
             if (!moved) {
@@ -2250,7 +2318,8 @@ PagePreview EngineDocument::previewTurn(int direction,
 #endif
 }
 
-bool EngineDocument::openPreview(Engine &other, QSize size, QString *error)
+bool EngineDocument::openPreview(Engine &other, QSize size, QString *error,
+                                 const appearance::Patch &fontEdit)
 {
     auto fail = [error](const QString &message) {
         *error = message;
@@ -2262,6 +2331,14 @@ bool EngineDocument::openPreview(Engine &other, QSize size, QString *error)
     auto &source = static_cast<EngineDocument &>(other);
     if (!source.engine_)
         return fail(strings::get("error.no_section_to_preview"));
+    const auto &fields = fontEdit.fields();
+    if (!fields.isEmpty()
+        && (fields.size() != 1
+            || (!fields.contains("font_pixels") && fields.value("font_face").toString().isEmpty())
+            // Opening migrates this legacy saved name. Apply a live selection after opening.
+            || fields.value("font_face").toString() == "KF Libron"
+            || !source.updateAppearance(fontEdit, size, {}, AppearanceAction::Validate)))
+        return fail(strings::get("error.could_not_update_text"));
     auto *document = source.engine_->getDocument();
     auto pointer = document->createXPointer(cre(source.position()));
     auto *fragment = pointer.isNull() ? nullptr : pointer.getNode();
@@ -2377,6 +2454,8 @@ bool EngineDocument::openPreview(Engine &other, QSize size, QString *error)
     preview->container = LVContainerRef(
             new SectionContainer(container, cre(packagePath), std::move(previewPackage)));
     auto settings = source.state();
+    if (!fields.isEmpty())
+        settings.insert(fields.begin().key(), fields.begin().value());
     QString anchor = source.position();
     anchor.replace(QRegularExpression("/DocFragment(?:\\[\\d+\\])?"), "/DocFragment[1]");
     settings["position"] = anchor;

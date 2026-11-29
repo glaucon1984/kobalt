@@ -2,6 +2,7 @@
 #include "reader_alignment.h"
 #include "stop_point.h"
 #include <lvtinydom.h>
+#include <fb2def.h>
 #include <QRegularExpression>
 #include <QSet>
 #include <QString>
@@ -30,36 +31,134 @@ bool hasText(ldomNode *node)
     return false;
 }
 
-bool preserve(ldomNode *node, const QString &name)
+bool preserve(ldomNode *node, lUInt16 tag, const lString32 &type)
 {
-    static const QSet<QString> elements{ "h1",     "h2",     "h3",     "h4",         "h5",
-                                         "h6",     "header", "figure", "figcaption", "caption",
-                                         "table",  "img",    "image",  "svg",        "picture",
-                                         "object", "video",  "audio",  "canvas",     "iframe",
-                                         "pre",    "code",   "head",   "style",      "script" };
+    static const QSet<lUInt16> elements{
+        el_h1,      el_h2,         el_h3,      el_h4,    el_h5,     el_h6,     el_header,
+        el_figure,  el_figcaption, el_caption, el_table, el_img,    el_image,  el_svg,
+        el_picture, el_object,     el_video,   el_audio, el_canvas, el_iframe, el_pre,
+        el_code,    el_head,       el_style,   el_script
+    };
     // Computed publisher styles cover arbitrary class names and inherited centering.
     const auto style = node->getStyle();
     if (!style.isNull() && style->text_align == css_ta_center) {
         return true;
     }
-    if (elements.contains(name))
+    if (elements.contains(tag))
         return true;
-    const auto role = text(node->getAttributeValue("role")).split(' ', kobalt::qt::skipEmptyParts);
-    if (role.contains("heading"))
+    const auto &role = node->getAttributeValue(attr_role);
+    if (!role.empty() && text(role).split(' ', kobalt::qt::skipEmptyParts).contains("heading"))
         return true;
-    const auto type = text(node->getAttributeValue(LXML_NS_ANY,
-                                                   node->getDocument()->getAttrNameIndex("type")))
-                              .split(' ', kobalt::qt::skipEmptyParts);
-    for (const auto *value :
-         { "title", "subtitle", "fulltitle", "covertitle", "halftitle", "titlepage" })
-        if (type.contains(value))
-            return true;
+    if (!type.empty()) {
+        const auto tokens = text(type).split(' ', kobalt::qt::skipEmptyParts);
+        for (const auto *value :
+             { "title", "subtitle", "fulltitle", "covertitle", "halftitle", "titlepage" })
+            if (tokens.contains(value))
+                return true;
+    }
     // EPUBs also commonly encode headings as paragraphs with named classes.
     static const QRegularExpression headingClass(
             "(?:^|[\\s_-])(?:title|subtitle|heading)(?:$|[\\s_-])",
             QRegularExpression::CaseInsensitiveOption);
-    const auto &classes = node->getAttributeValue("class");
+    const auto &classes = node->getAttributeValue(attr_class);
     return !classes.empty() && headingClass.match(text(classes)).hasMatch();
+}
+
+bool namedSceneBreak(ldomNode *node, const lString32 &type, bool paragraph)
+{
+    static const QRegularExpression paragraphName(
+            "(?:^|[\\s_-])(?:scene|break|separator)(?:$|[\\s_-])",
+            QRegularExpression::CaseInsensitiveOption);
+    // A container called "scene" can hold a complete scene with ordinary paragraphs.
+    static const QRegularExpression containerName("(?:^|[\\s_-])(?:break|separator)(?:$|[\\s_-])",
+                                                  QRegularExpression::CaseInsensitiveOption);
+    const auto &name = paragraph ? paragraphName : containerName;
+    const auto matches = [&](const lString32 &value) {
+        return !value.empty() && name.match(text(value)).hasMatch();
+    };
+    return matches(node->getAttributeValue(attr_class)) || matches(type)
+            || matches(node->getAttributeValue(attr_role));
+}
+
+// A negative result means the unit cannot be compared against the fixed reference.
+double referenceEms(const css_length_t &length)
+{
+    if (length.value <= 0)
+        return 0;
+    const double value = length.value / 256.0;
+    // Use a fixed reference for mixed units. These marks survive size changes and cache reopening.
+    switch (length.type) {
+    case css_val_em:
+    case css_val_rem:
+        return value;
+    case css_val_px:
+        return value / 16;
+    case css_val_pt:
+        return value / 12;
+    default:
+        return -1;
+    }
+}
+
+bool extraLeadingLength(const css_length_t &length, const css_length_t *previous,
+                        const css_length_t *next)
+{
+    if (length.value <= 0)
+        return false;
+    const auto size = referenceEms(length);
+    if (!previous || !next) {
+        // An adjacent-paragraph rule can add an ordinary gap at the end of a prose run.
+        // With one reference, require a larger difference before treating it as a break.
+        const auto *neighbor = previous ? previous : next;
+        if (neighbor && length.type == css_val_percent
+            && (neighbor->type == css_val_percent || neighbor->value <= 0)) {
+            // Compare percentage points. The containing block is not laid out yet.
+            return length.value - qMax(0, neighbor->value) >= 5 * 256;
+        }
+        const auto base = neighbor ? referenceEms(*neighbor) : -1;
+        return base >= 0 && size > base + 1;
+    }
+    if (*previous == *next && previous->value > 0 && length.type != previous->type
+        && (length.type == css_val_percent || previous->type == css_val_percent)) {
+        // A percentage needs the containing block width. Keep an isolated mixed-unit
+        // gap when both neighbors use the same spacing and the ordering is unknown.
+        return true;
+    }
+    const auto larger = [&](const css_length_t &neighbor) {
+        if (neighbor.value <= 0 || length.type == neighbor.type)
+            return length.value > neighbor.value;
+        const auto base = referenceEms(neighbor);
+        return base >= 0 && size > base;
+    };
+    return larger(*previous) && larger(*next);
+}
+
+bool hasExtraLeadingSpace(ldomNode *node, ldomNode *previousParagraph)
+{
+    const auto current = node->getStyle();
+    if (current.isNull() || (current->margin[2].value <= 0 && current->padding[2].value <= 0))
+        return false;
+    const auto repeatsSpacing = [&](const css_style_ref_t &neighbor) {
+        return !neighbor.isNull() && current->margin[2] == neighbor->margin[2]
+                && current->padding[2] == neighbor->padding[2];
+    };
+    const auto previous = previousParagraph ? previousParagraph->getStyle() : css_style_ref_t();
+    if (repeatsSpacing(previous))
+        return false;
+
+    auto *nextParagraph = node->getUnboxedNextSibling(true);
+    const auto next = nextParagraph && nextParagraph->getNodeId() == el_p
+            ? nextParagraph->getStyle()
+            : css_style_ref_t();
+    if (repeatsSpacing(next) || (previous.isNull() && next.isNull()))
+        return false;
+
+    return extraLeadingLength(current->margin[2],
+                              previous.isNull() ? nullptr : &previous->margin[2],
+                              next.isNull() ? nullptr : &next->margin[2])
+            || extraLeadingLength(current->padding[2],
+                                  previous.isNull() ? nullptr : &previous->padding[2],
+                                  next.isNull() ? nullptr : &next->padding[2]);
 }
 
 struct Frame
@@ -67,7 +166,8 @@ struct Frame
     ldomNode *node;
     int child = 0;
     bool blocked = false, words = false, protectedChild = false, blockChild = false, block = false;
-    bool paragraphBlocked = false;
+    bool paragraphBlocked = false, paragraph = false, sceneBreak = false;
+    ldomNode *previousParagraph = nullptr;
 };
 } // namespace
 
@@ -77,32 +177,35 @@ void markBodyAlignment(ldomDocument *document)
         return;
     const auto attribute = document->getAttrNameIndex("data-kobalt-prose");
     const auto paragraphAttribute = document->getAttrNameIndex("data-kobalt-paragraph");
-    static const QSet<QString> blocks{ "p",          "li",  "dt",      "dd",
-                                       "blockquote", "div", "section", "article" };
+    const auto spacingAttribute = document->getAttrNameIndex("data-kobalt-paragraph-spacing");
+    const auto typeAttribute = document->getAttrNameIndex("type");
+    static const QSet<lUInt16> blocks{ el_p,          el_li,  el_dt,      el_dd,
+                                       el_blockquote, el_div, el_section, el_article };
     std::vector<Frame> stack{ { document->getRootNode() } };
     while (!stack.empty()) {
         stopPoint();
         auto &frame = stack.back();
         auto *node = frame.node;
         if (!frame.child && node->isElement()) {
-            const auto name = text(node->getNodeName());
-            frame.block = blocks.contains(name);
-            frame.blocked = frame.blocked || preserve(node, name);
+            const auto tag = node->getNodeId();
+            frame.paragraph = tag == el_p;
+            frame.block = blocks.contains(tag);
+            const auto &type = node->getAttributeValue(LXML_NS_ANY, typeAttribute);
+            frame.blocked = frame.blocked || preserve(node, tag, type);
+            frame.sceneBreak = frame.sceneBreak
+                    || (frame.block && namedSceneBreak(node, type, frame.paragraph));
             // Paragraph gaps must not flatten verse, quotations, lists or notes.
             // Alignment has a broader scope, so keep this safeguard separate.
-            static const QSet<QString> special{
-                "blockquote", "ul", "ol", "dl", "aside", "address"
-            };
+            static const QSet<lUInt16> special{ el_blockquote, el_ul,    el_ol,
+                                                el_dl,         el_aside, el_address };
             static const QRegularExpression specialClass(
                     "(?:^|[\\s_-])(?:verse|poem|poetry|stanza|caption|epigraph|dedication|footnote|endnote)(?:$|[\\s_-])",
                     QRegularExpression::CaseInsensitiveOption);
-            const auto &type =
-                    node->getAttributeValue(LXML_NS_ANY, document->getAttrNameIndex("type"));
             const auto matchesSpecial = [&](const lString32 &value) {
                 return !value.empty() && specialClass.match(text(value)).hasMatch();
             };
             frame.paragraphBlocked = frame.paragraphBlocked || frame.blocked
-                    || special.contains(name) || matchesSpecial(node->getAttributeValue("class"))
+                    || special.contains(tag) || matchesSpecial(node->getAttributeValue(attr_class))
                     || matchesSpecial(type);
             const auto style = node->getStyle();
             // Publisher exports can leave a border style on a zero-width frame.
@@ -118,17 +221,20 @@ void markBodyAlignment(ldomDocument *document)
                             && style->border_width[2].value > 0)
                         || (style->border_style_left != css_border_none
                             && style->border_width[3].value > 0)
-                        || (name == "p"
+                        || (frame.paragraph
                             && lUInt32(style->background_color.value) != CSS_COLOR_TRANSPARENT);
             if (node->hasAttribute(attribute))
                 node->setAttributeValue(0, attribute, U"");
             if (node->hasAttribute(paragraphAttribute))
                 node->setAttributeValue(0, paragraphAttribute, U"");
+            if (node->hasAttribute(spacingAttribute))
+                node->setAttributeValue(0, spacingAttribute, U"");
         }
         if (frame.child < node->getChildCount()) {
             auto *child = node->getChildNode(frame.child++);
             Frame next{ child, 0, frame.blocked };
             next.paragraphBlocked = frame.paragraphBlocked;
+            next.sceneBreak = frame.sceneBreak;
             stack.push_back(next);
             continue;
         }
@@ -137,9 +243,14 @@ void markBodyAlignment(ldomDocument *document)
         const bool block = frame.block;
         if (block && frame.words && !frame.blocked && !frame.protectedChild && !frame.blockChild)
             node->setAttributeValue(0, attribute, U"1");
-        if (node->isElement() && text(node->getNodeName()) == "p" && frame.words
-            && !frame.paragraphBlocked && !frame.protectedChild && !frame.blockChild)
+        const bool paragraph = frame.paragraph && frame.words && !frame.paragraphBlocked
+                && !frame.protectedChild && !frame.blockChild;
+        if (paragraph) {
             node->setAttributeValue(0, paragraphAttribute, U"1");
+            auto *previous = stack.size() > 1 ? stack[stack.size() - 2].previousParagraph : nullptr;
+            if (!frame.sceneBreak && !hasExtraLeadingSpace(node, previous))
+                node->setAttributeValue(0, spacingAttribute, U"1");
+        }
         const auto finished = frame;
         stack.pop_back();
         if (!stack.empty()) {
@@ -147,6 +258,8 @@ void markBodyAlignment(ldomDocument *document)
             parent.words |= finished.words;
             parent.protectedChild |= finished.blocked || finished.protectedChild;
             parent.blockChild |= block || finished.blockChild;
+            if (node->isElement())
+                parent.previousParagraph = paragraph ? node : nullptr;
         }
     }
 }

@@ -2,7 +2,7 @@
 #include "boot_page.h"
 #include "services.h"
 #include "app/reader/views/opening.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
 #include "app/reader/views/reading_page.h"
 #include "dictionaries/manager.h"
 #include "sleep_screen_files.h"
@@ -875,7 +875,7 @@ void Host::flashAfterTurn() {
     if (settingsClock.isValid()) {
         // Settings left for the menu (Light, Stats): the page is still under the bars, and
         // closing the menu flashes on its own.
-        const auto *bars = reader->findChild<QWidget *>("rrControlsTop");
+        const auto *bars = reader->findChild<QWidget *>("readingMenuControlsTop");
         if (bars && bars->isVisible()) {
             settingsClock.invalidate();
             if (!rotationClock.isValid() && !dialogClock.isValid())
@@ -903,7 +903,7 @@ void Host::openReaderMenu() {
     auto *reader = controller.window();
     if (!reader || currentWidget() != reader || QApplication::activeModalWidget())
         return;
-    auto *page = static_cast<ReadingPage *>(reader->findChild<QWidget *>("rrPage"));
+    auto *page = static_cast<ReadingPage *>(reader->findChild<QWidget *>("readingPage"));
     if (page && page->isVisible() && page->tapped)
         page->tapped(page->rect().center());
 }
@@ -936,18 +936,18 @@ bool Host::eventFilter(QObject *object, QEvent *event) {
         collectNotePages({});
     // Kobalt's dictionaries page downloads from GitHub: bring Wi-Fi up as it opens (the firmware
     // keeps Wi-Fi off until something asks for it).
-    if (event->type() == QEvent::Show && object->objectName() == "rrDictionaries")
+    if (event->type() == QEvent::Show && object->objectName() == "dictionaries")
         QTimer::singleShot(0, this, [] { ensureNetwork(); });
     // A KOsync dialog closing (the opening notice with the sync result, the position choice, the
     // manual-sync prompt): the next page paint with the reader ready gets a full flash
     // (flashAfterTurn), the card would otherwise leave its ghost under the page.
     if (event->type() == QEvent::Hide) {
         const auto name = object->objectName();
-        if (name == "rrKosyncOpening" || name == "rrKosyncChoice" || name == "rrKosyncManualPrompt")
+        if (name == "kosyncOpening" || name == "kosyncChoice" || name == "kosyncManualPrompt")
             dialogClock.start();
         // Settings closing (its close button, the toolbar's Settings button, a tap on the page):
         // the same, once the page is back without the menu (flashAfterTurn).
-        if (name == "rrGeneralSettings" && object->isWidgetType() && controller.window() &&
+        if (name == "settingsPanel" && object->isWidgetType() && controller.window() &&
             controller.window()->isAncestorOf(static_cast<QWidget *>(object)))
             settingsClock.start();
     }
@@ -994,7 +994,7 @@ bool Host::eventFilter(QObject *object, QEvent *event) {
             inputSettle.start();
         }
     }
-    if (event->type() == QEvent::Paint && object->objectName() == "rrPage") {
+    if (event->type() == QEvent::Paint && object->objectName() == "readingPage") {
         flashAfterTurn();
         scheduleSleepRefresh();
     }

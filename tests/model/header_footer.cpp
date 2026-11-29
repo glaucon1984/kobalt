@@ -20,6 +20,16 @@ int main()
     QLocale::setDefault(QLocale::c());
     // Default keeps the chapter prominent and the footer free of a bar.
     const auto standard = presetLayout(Preset::Default);
+    require(!standard.slotOptions(0).alignToMargin && !standard.slotOptions(0).greyscale,
+            "New slot options must be off in existing presets");
+    auto styled = standard;
+    styled.setSlotOptions(0, { true, true, true });
+    styled.setSlotOptions(1, { false, true, true });
+    require(styled.slotOptions(0).alignToMargin && styled.slotOptions(0).greyscale
+                    && !styled.slotOptions(1).alignToMargin && styled.slotOptions(1).greyscale
+                    && !styled.slotOptions(2).greyscale
+                    && fromJson(toJson(styled), standard) == styled,
+            "Slot options are independent and only side slots align to margins");
     require(isPhoneScreen({ 720, 1600 }, 300) && isPhoneScreen({ 1600, 720 }, 300),
             "Phone detection changed with rotation");
     require(isPhoneScreen({ 1080, 2400 }, 450), "Phone detection ignored density");
@@ -237,6 +247,7 @@ int main()
     require(content(Field::ChapterPage, estimated, false).text == QStringLiteral("6 / ~20")
                     && content(Field::BookPage, estimated, false).text
                             == QStringLiteral("%1 / ~193").arg(values.page)
+                    && content(Field::BookPagesLeft, estimated, false).text == "~188 pages left"
                     && content(Field::ChapterAndPage, missingChapter, false).text
                             == QStringLiteral("6 of 20"),
             "An estimated total needs its mark");
@@ -248,7 +259,8 @@ int main()
     noPages.percentTenths = 427;
     noPages.chapterPercentTenths = 309;
     const auto calculating = strings::get("header_footer.calculating");
-    for (const auto field : { Field::ChapterPage, Field::BookPage, Field::ChapterPagesLeft })
+    for (const auto field :
+         { Field::ChapterPage, Field::BookPage, Field::ChapterPagesLeft, Field::BookPagesLeft })
         require(content(field, noPages, false).text == calculating,
                 "A page field without page numbers must show that they are being calculated");
     require(content(Field::BookPercent, noPages, false).text == QStringLiteral("42%")
@@ -269,8 +281,12 @@ int main()
                     && content(Field::BookPage, screens, false).text.startsWith("Screen "),
             "Layout counts should use screens when publisher pages are enabled");
     screens.chapterPage = screens.chapterPages;
+    screens.page = screens.pages;
     require(content(Field::ChapterPagesLeft, screens, false).text == "1 screen remaining",
             "Use the singular for the final screen");
+    require(content(Field::BookPagesLeft, screens, false).text == "1 screen remaining"
+                    && fieldLabel(Field::BookPagesLeft, true) == "Screens remaining in book",
+            "Book counts use screens with publisher page numbers");
     noPages.decimalPercentages = true;
     require(content(Field::BookPercent, noPages, false).text == QStringLiteral("42.7%")
                     && content(Field::ChapterPercent, noPages, false).text
@@ -318,11 +334,35 @@ int main()
             "Pages left counts the current page");
     auto lastPage = values;
     lastPage.chapterPage = lastPage.chapterPages;
+    lastPage.page = lastPage.pages;
     require(content(Field::ChapterPagesLeft, lastPage, false).text
                     == strings::get("header_footer.pages_left")
                                .arg(1)
                                .arg(strings::get("stats.page_left")),
             "The last page of a chapter shows 1 page left");
+    require(content(Field::BookPagesLeft, values, false).text == "188 pages left"
+                    && content(Field::BookPagesLeft, lastPage, false).text == "1 page left"
+                    && content(Field::BookPagesLeft, {}, false).empty()
+                    && fieldLabel(Field::BookPagesLeft) == "Pages left in book",
+            "Book pages left includes the current page and needs a book total");
+    auto matter = values;
+    matter.page = 0;
+    require(content(Field::BookPagesLeft, matter, false).text == "193 pages left",
+            "Front matter should leave the whole main-text count");
+    matter.page = matter.pages + 1;
+    require(content(Field::BookPagesLeft, matter, false).text == "0 pages left",
+            "Back matter should leave zero main-text pages");
+    const auto chapterPagesLeft = std::find(std::begin(choosableFields), std::end(choosableFields),
+                                            Field::ChapterPagesLeft);
+    require(chapterPagesLeft < std::end(choosableFields) - 1
+                    && chapterPagesLeft[1] == Field::BookPagesLeft,
+            "Book pages left should follow chapter pages left in the picker");
+    auto bookPagesLeft = standard;
+    bookPagesLeft.slotFields[3] = Field::BookPagesLeft;
+    const auto bookPagesLeftJson = toJson(bookPagesLeft);
+    require(bookPagesLeftJson.value("bottom_left").toString() == "book_pages_left"
+                    && fromJson(bookPagesLeftJson, standard) == bookPagesLeft,
+            "A layout with book pages left did not round-trip");
     const auto battery = content(Field::Battery, values, false);
     require(battery.batteryIcon && battery.text.isEmpty() && battery.battery == 80,
             "Battery is not an icon");
