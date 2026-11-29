@@ -76,7 +76,6 @@ add_executable(kobalt-pb ${shared}
     "${host}/display.cpp" "${host}/boot_page.cpp" "${host}/boot_page.h"
     "${host}/orientation_sensor.cpp" "${host}/orientation_sensor.h"
     "${host}/sleep_screen_files.cpp" "${host}/sleep_screen_files.h"
-    "${host}/lock_requests.cpp" "${host}/lock_requests.h"
     "${host}/explorer_progress.cpp" "${host}/explorer_progress.h" "${host}/epub_cfi.cpp" "${host}/epub_cfi.h"
     "${host}/notes_mirror.cpp" "${host}/notes_mirror.h"
     "${host}/futex_compat.cpp" "${host}/firmware_power.cpp" "${host}/firmware_power.h"

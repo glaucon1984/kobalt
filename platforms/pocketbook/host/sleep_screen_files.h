@@ -59,9 +59,11 @@ bool writeLockImagesAsync(const QImage &image, const QImage &powerOff, std::func
 // takes it most of a second; `done` runs on the GUI thread a moment after its successor is seen
 // in /proc, and a request made before that waits and goes out then. A task manager that restarts
 // with the device locked leaves it half asleep, and nothing refuses a lock (iv_sleepmode(0)
-// does not), so the request is not sent once a standby has begun, the firmware's key lock flag
-// is set or a lock was just asked for by this process (lock_requests.h): the reload is then
-// left pending (lockReloadPending). Should the direct request fail
+// does not), so the request is not sent once a standby has begun or the firmware's key lock
+// flag is set: the reload is then left pending (lockReloadPending). The lock itself cannot be
+// seen coming: the firmware's monitor handles the double press of the power button and asks the
+// task manager without the reader (tried with 0.14.3, which watched for the request and never
+// saw one). Should the direct request fail
 // (no task manager found, the monitor refusing), the shell command of the KOReader standbycover
 // plugin is run instead, as up to 0.14.1 (250 ms, a second inkview program on the way).
 void requestLockImageReload(const char *reason, std::function<void()> done = {});
@@ -73,8 +75,6 @@ void lockReloadsStandby(bool begun);
 QByteArray lockReloadStatus();
 // taskmgr.app's task id as the last request found it (0 before the first, -1 when not found).
 int taskManagerTask();
-// For the test file (Host): every request through the shell command, as up to 0.14.1.
-void setLockReloadThroughShell(bool shell);
 // The key lock flag was read set while the reader turned a page, so it is not the "device is
 // locked" flag it is taken for (read off libinkview, not seen on the device yet): from then on
 // it holds no request back, or the lock image would never be reloaded. Logged once.

@@ -52,8 +52,6 @@ public:
     QElapsedTimer notePagesAsked;
     // Awake from a standby until the pages have come back and the mirror has run.
     bool notesBusy = false;
-    // Awake while a lock request is kept for a task manager that is restarting (lock_requests.h).
-    bool lockWaiting = false;
     void collectNotePages(std::function<void()> then);
     // Started by rotateScreen(); the first page paint with the reader ready gets a full flash.
     static QElapsedTimer rotationClock;
@@ -120,15 +118,6 @@ public:
     // The firmware's side of a standby for the log: key lock flag, foreground task, sleep mode,
     // light, charger.
     static QByteArray firmwareState();
-    // A test of the lock race, switched on by the file applications/kobalt/lock-reload-test
-    // (read once at start): from every page turn the reload request is repeated at an interval
-    // for some seconds, so that a lock pressed in that time is sure to meet one. The file holds
-    // `direct` or `shell` (the request as up to 0.14.1), then optionally the interval and the
-    // duration in ms (300 and 8000).
-    int reloadTestIntervalMs = 0, reloadTestDurationMs = 0;
-    QTimer reloadTestTimer;
-    QElapsedTimer reloadTestClock;
-    void readReloadTest();
     // A wake the firmware's timed power-off is about to follow (quietForeground): the task
     // stays asleep, the panel and the light untouched, until the power-off's EVT_BACKGROUND;
     // a press or the fallback timer wakes it for real instead.

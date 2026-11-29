@@ -1835,13 +1835,14 @@ Read from the device's `libinkview.so` (6.11, the disassembly on the build host)
   mark 0x544d at +0x3c) is this task's own id, sleep mode is on and no update is running; deep
   when `get_keylock()` is set. A task in the background only waits for events. On the device the
   word names the task manager during a standby and the reader while reading, as read.
-- Who asks for the lock is not settled. The lock is a double press of the power button; a single
+- Who asks for the lock: the firmware's monitor, not the reader. The lock is a double press of the power button; a single
   press reaches the app as key 23 (the menu key) and the double press as nothing at all.
   `LockDevice`, `iv_keylock_timer` and `global_key_action` ask for a lock with
   `SendGlobalRequest(REQ_KEYLOCK)`, a call through the library's procedure linkage table, and
   `OpenScreen` hands the monitor a mask of the keys that have global actions and the two short
-  power actions, so the monitor may well see the press first. Whether the request then leaves
-  from the foreground task or from the monitor is what the log of 0.14.3 shows.
+  power actions, so the monitor sees the press first. 0.14.3 watched for the
+  request in the reader's process and none passed in five standbys: the monitor asks the task
+  manager itself, and the reader first hears of a lock at EVT_BACKGROUND.
 - `SendEventTo(task, type, par1, par2)` is one request to the monitor (`MSG_TASK_SENDEVENT`),
   under a mutex, callable from any thread. A task's id is its process group, which is why
   `iv2sh SendEventTo <pid>` works with the pid `ps` prints.
@@ -1879,10 +1880,9 @@ each reload there is no task manager, and two things follow:
   `SendEventTo(taskmgr, EVT_CONFIGCHANGED)` on a worker thread, the task manager found in
   `/proc` by the shell command's own rule (the first process naming `taskmgr.app`, not its
   visualizer). No shell, no `ps`, no `iv2sh`: 7 to 12 ms on the device with the search, against
-  250 ms. An event that would follow a lock is not sent: once EVT_BACKGROUND has arrived, the
-  key lock flag is set, or a lock was asked for by this process in the last three seconds, the
-  request is held back and the reload left for the first turn after the wake, as for a write
-  made at the standby. The shell command remains as the fallback when the direct request
+  250 ms. An event that would follow a lock is not sent: once EVT_BACKGROUND has arrived or the
+  key lock flag is set, the request is held back and the reload left for the first turn after
+  the wake, as for a write made at the standby. The shell command remains as the fallback when the direct request
   fails, logged as `not sent directly`. Should the key lock flag read set while a page is being
   turned, it is not the flag it is taken for and holds nothing back from then on.
 - The request waits for the monitor's answer, hence the worker thread: the page turn waits for
@@ -1893,46 +1893,39 @@ each reload there is no task manager, and two things follow:
   manager back as task N, N ms after the reload request`. The device is held awake until 0.3 s
   after that, in place of a fixed second. A request made in between waits and goes out as one
   when the task manager is back, where 0.14.2 found no task manager and fell back to the shell.
-- A lock asked for while the task manager restarts is kept (0.14.3, `lock_requests.*`). The
-  executable defines `SendGlobalRequest` itself; the dynamic linker binds libinkview's own
-  calls to it, and it passes every request on to the library's function, found in the library
-  by handle. A `REQ_KEYLOCK` that passes is logged (`lock asked for by this process`) and
-  holds reloads back for three seconds; one that arrives during a restart is kept, passed on
-  0.3 s after the task manager is back, and once more 1.5 s later if no standby followed. This
-  is a workaround inside the app for a firmware that drops the request, and it only works if
-  the request leaves from this process. If the log shows `the lock not asked for by this
-  process` at every standby, it does nothing and should come out again.
+- A watch on lock requests, in 0.14.3 only. The executable defined `SendGlobalRequest` itself
+  (the dynamic linker binds libinkview's own calls to it; it passed every request on to the
+  library's function, found in the library by handle), logged a `REQ_KEYLOCK` that passed, held
+  reloads back for three seconds after one, and kept one that arrived during a restart until the
+  task manager was back. No lock request ever passed (below), so 0.14.4 has none of it.
 - The light after a wake. The host keeps the light as it stood while awake (after each
   refresh, after each touch) and, at a wake that finds it off although it was on, looks again
   1.5 s later and switches it on (`relight`, the schedule put back as `restoreStandbyLight`
   does). The firmware lights the panel itself at an ordinary resume, so this does nothing then.
 - The log. One line at every standby: `standby: last page turn N ms ago, last lock image
-  reload requested N ms ago, direct, sent after N ms, the lock asked for by this process N ms
-  ago; key lock set|clear, foreground task N (this task N, task manager N), sleep mode,
-  frontlight, charging, usb`. The heartbeat of a device in standby carries the same state with
+  reload requested N ms ago, direct, sent after N ms; key lock set|clear, foreground task N
+  (this task N, task manager N), sleep mode, frontlight, charging, usb`. The heartbeat of a device in standby carries the same state with
   `asleep for N s, awake for N s of them` (by the clock, and by this process's own time, which
   a suspended device does not count), and says once `standby without a suspend for N s (half
   asleep)` when five minutes of a standby passed awake off the cable (0.14.2 said it at the PC
   Link prompt, where the device stays awake by itself). The wake line has the two times and the
   state too. Each reload logs `sent to the task manager (task N) in N ms`, or `held back`.
-- A test file. `applications/kobalt/lock-reload-test`, read at start, repeats the reload
-  request from every page turn, every 300 ms for 8 s, so that a lock pressed in that time is
-  sure to meet one. It holds `direct` or `shell` (the request as up to 0.14.1), then optionally
-  the interval and the duration in ms. The start logs `TEST of the lock race`. To be removed
-  from the device after the test, and from the code once the question is settled.
+- A test file, in 0.14.2 and 0.14.3 only. `applications/kobalt/lock-reload-test`, read at
+  start, repeated the reload request from every page turn, every 300 ms for 8 s, so that a lock
+  pressed in that time was sure to meet one; it held `direct` or `shell` (the request as up to
+  0.14.1). Gone in 0.14.4; the commit `6ff5cf1a` has it, should the race need forcing again.
 
 Built on the build host in copies of the release build's tree and build directory
 (`~/build/kobalt-standby-work`, as the updater was). The builds go out as pre-releases tagged on
 the feature branch, with `pocketbook` left where it is: a device set to Nightly (Settings >
 About > Manage updates) is offered them, one on Beta is not, so the fix is tried from the device.
-`pocketbook-v0.14.2` was the Nightly channel's first run; `pocketbook-v0.14.3` adds the watched
-restart, the kept lock and the warning's cable rule. If it holds, the pre-release mark comes off
-and `pocketbook` moves to the tag's commit; if not, the release branch never carried it.
+`pocketbook-v0.14.2` was the Nightly channel's first run; `pocketbook-v0.14.3` added the watched
+restart, the watch on lock requests and the warning's cable rule, held up on the device and was
+released (the pre-release mark off, `pocketbook` moved to the tag's commit); `pocketbook-v0.14.4`
+is 0.14.3 without the watch on lock requests and without the test file.
 `platforms/checks/source-checks.cmake` reports the same three `AllowBlocking` reasons of
 `host.cpp` as before, nothing new. The binary's firmware symbols (`get_keylock`, `SendEventTo`,
-`IsCharging`) are in the device's library, and its own `SendGlobalRequest` is in its dynamic
-symbol table; that a library's call binds to it and that the lookup by handle finds the
-library's function was tried with a small program on Linux, not on the device. Not formatted
+`IsCharging`) are in the device's library. Not formatted
 with clang-format (none on this machine or the build host). The native tests and `ctest -L
 pocketbook` were not run: nothing they build changed.
 
@@ -1947,26 +1940,39 @@ pocketbook` were not run: nothing they build changed.
 - The test file with `direct`: no half-asleep standby in five locks, and the double press
   ignored while the task manager restarted (above). The file with `shell` was not tried.
 
-### To try with 0.14.3
+### Tried on the Era Lite with 0.14.3, and released
 
-1. Lock right after a page turn, about a second after it, several times. The lock should
-   happen, a moment late at most. The log then has either `lock asked for ... kept until it is
-   back` and `kept lock request passed on`, or, at every standby, `the lock not asked for by
-   this process`, which means the firmware's monitor asks for the lock itself and the kept
-   lock cannot help.
-2. The `task manager back as task N, N ms` lines give the restart time.
-3. The test file with `direct` again: with the kept lock the double press should now work
-   during the 8 s too.
+- The update through Nightly again, and four locks by hand 1.7 to 6.3 s after a page turn: all
+  suspended, woke at one press after 15 to 20 s, the light on. Diego: responsive, nothing missed.
+- The lock does not pass through the reader. All five standby lines say `the lock not asked for
+  by this process`: the firmware's monitor handles the double press and asks the task manager
+  itself. So the kept lock never acted on this firmware, and neither did the three seconds
+  without a reload after a lock request. Both came out in 0.14.4, with the test file's code.
+- The restart is shorter than the test with 0.14.2 made it look: the task manager's successor
+  was in `/proc` 161, 167, 269 and 279 ms after the reload request (the 0.6 to 0.9 s of the test
+  had the shell fallbacks in it). How long after that it takes a lock is not known; 0.67 s was
+  enough once.
+- The sleep screen here is the cover with the progress in percent, so most page turns compose
+  the same picture, nothing is written and nothing reloaded: four reloads in this session, each
+  after a wake or a change of the percentage. A sleep screen that shows the page reloads at
+  every turn.
+- Released: the pre-release mark came off `pocketbook-v0.14.3` and `pocketbook` moved to its
+  commit (`6ff5cf1a`), so Beta is offered the build that was tried.
 
 ### Open
 
-- If the lock does not pass through the reader: the dead second after each reload stays, and
-  what is left is to move it or to have fewer of them (a reload only when the page shown on the
-  lock screen has changed enough, or none while pages are being turned quickly).
+- The moment after each reload in which a double press reaches nobody stays, a few tenths of
+  a second about 0.7 s after a page turn that changed the picture (about 1.1 s after quick
+  turns). What is left is to move it or to have fewer of them.
+- A lock that begins in the moment before a reload request: the reader hears of a lock only
+  at EVT_BACKGROUND, after the lock screen is drawn. The key lock flag is set by then; whether
+  it is set as soon as the lock begins is not known. If not, a request sent in between still
+  restarts a task manager that is locking, the half-asleep standby. The request now comes about
+  a second after a turn, where a lock is rare, and takes 10 ms to arrive, not 250.
 - Getting a half-asleep device out of that state from inside the app. Nothing was tried. With
   the restart known, the candidate is asking for the lock again when a task manager restarted
-  under a lock (`SendGlobalRequest(REQ_KEYLOCK)` to the new one); the file with `shell` would
-  produce the state to try it on.
+  under a lock (`SendGlobalRequest(REQ_KEYLOCK)` to the new one); the test file of 0.14.3 with `shell`
+  would produce the state to try it on.
 - The other moments a reload is asked for stay as they were: 0.3 s after a paint that is not a
   turn (a menu closing, a jump), 2 s after a sleep image that was not ready (three times since
   11-16; the one looked at followed a KOsync jump and came 2.7 s before a lock), at the switch
