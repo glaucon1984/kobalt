@@ -1959,6 +1959,16 @@ pocketbook` were not run: nothing they build changed.
 - Released: the pre-release mark came off `pocketbook-v0.14.3` and `pocketbook` moved to its
   commit (`6ff5cf1a`), so Beta is offered the build that was tried.
 
+### Tried on the Era Lite with 0.14.4
+
+The update through Nightly, then three locks by hand, one of them 2.3 s after a page turn and
+1.65 s after its reload, and one standby of eight minutes: all suspended and woke at one press,
+the light on, no warning in the log. Five reloads, each sent in 3 to 25 ms, the task manager back
+166 to 313 ms after the request. The same as 0.14.3, as it should be. The ages in the standby
+line (`N ms ago`) count the reader's awake time only: a reload ten minutes before a standby read
+as 120 s ago, the device having slept in between. Released like 0.14.3: the pre-release mark
+off `pocketbook-v0.14.4`, `pocketbook` moved to its commit (`cd6ca93e`).
+
 ### Open
 
 - The moment after each reload in which a double press reaches nobody stays, a few tenths of
