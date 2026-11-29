@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include "crsetup.h"
 
 #include <stdlib.h>
@@ -78,7 +79,10 @@ static int setSplitBeforeAlways(int flags)
 int scaleForRenderDPI( int value ) {
     // if gRenderDPI == 0 or 96, use value as is (1px = 1px)
     if (gRenderDPI && gRenderDPI != BASE_CSS_DPI) {
-        value = value * gRenderDPI / BASE_CSS_DPI;
+        // Blaze: a very large intrinsic image size wrapped to a negative one here.
+        const long long scaled = (long long)value * gRenderDPI / BASE_CSS_DPI;
+        const long long limit = std::numeric_limits<int>::max() / 2;
+        value = (int)( scaled > limit ? limit : scaled < -limit ? -limit : scaled );
     }
     return value;
 }
@@ -208,7 +212,7 @@ public:
     ldomNode * elem;
     LVPtrVector<CCRTableCell> cells;
     CCRTableRowGroup * rowgroup;
-    LVRendPageContext * single_col_context; // we can add cells' lines instead of full rows
+    std::unique_ptr<LVRendPageContext> single_col_context;
     CCRTableRow() : index(0)
     , height(0)
     , baseline(0)
@@ -218,8 +222,24 @@ public:
     , linkindex(-1)
     , elem(NULL)
     , rowgroup(NULL)
-    , single_col_context(NULL)
     { }
+
+    // Blaze: full-page sizing can replace the recorded cell lines with one
+    // line for the entire row. Keep their note references on the new line.
+    void keepCellLinks()
+    {
+        if (!single_col_context)
+            return;
+        if (auto *lines = single_col_context->getLines()) {
+            for (int i = 0; i < lines->length(); ++i) {
+                if (auto *notes = lines->get(i)->getLinks()) {
+                    for (int j = 0; j < notes->length(); ++j)
+                        links.add(notes->get(j)->getId());
+                }
+            }
+        }
+        single_col_context.reset();
+    }
 };
 
 class CCRTableRowGroup {
@@ -896,6 +916,13 @@ public:
                 }
             };
             // Each cell is responsible for drawing its borders.
+            int max_rowspan = 1;
+            for (int ri = 0; ri < rows.length(); ri++) {
+                for (int ci = 0; ci < rows[ri]->cells.length(); ci++) {
+                    if (rows[ri]->cells[ci]->rowspan > max_rowspan)
+                        max_rowspan = rows[ri]->cells[ci]->rowspan;
+                }
+            }
             for (i=0; i<rows.length(); i++) {
                 for (j=0; j<rows[i]->cells.length(); j++) {
                     CCRTableCell * cell = (rows[i]->cells[j]);
@@ -995,7 +1022,12 @@ public:
                     int cell_col_end = cell_col_start + cell->colspan;
                     int cell_row_start = cell->row->index;
                     int cell_row_end = cell_row_start + cell->rowspan;
-                    for (int ni = 0; ni < rows.length(); ni++) {
+                    // Blaze: a neighbour starts at most max_rowspan rows above this cell.
+                    // A search of all rows for every cell takes quadratic time.
+                    int first_neighbour_row = cell_row_start - max_rowspan;
+                    if (first_neighbour_row < 0)
+                        first_neighbour_row = 0;
+                    for (int ni = first_neighbour_row; ni < rows.length() && ni < cell_row_end; ni++) {
                         for (int nj = 0; nj < rows[ni]->cells.length(); nj++) {
                             CCRTableCell * neighbour = rows[ni]->cells[nj];
                             if (!neighbour->elem || neighbour == cell)
@@ -1565,8 +1597,74 @@ public:
         }
     }
 
+    // Blaze: a page break must clear the text in every cell of an oversized row.
+    // Read the positioned line boxes only for rows too tall to stay together.
+    struct LineBand {
+        int start, end;
+        bool operator<(const LineBand & other) const {
+            return start < other.start || (start == other.start && end < other.end);
+        }
+    };
+    using LineBands = std::vector<LineBand>;
+    static void collectCellBands(ldomNode * node, int y, LineBands & bands) {
+        RenderRectAccessor fmt(node);
+        if ( node->getRendMethod() == erm_final ) {
+            LFormattedTextRef text;
+            node->renderFinalBlock(text, &fmt, fmt.getInnerWidth());
+            for ( int i=0; i<text->GetLineCount(); ++i ) {
+                const auto line = text->GetLineInfo(i);
+                int start = y + fmt.getInnerY() + line->y;
+                bands.push_back({start, start + line->height});
+            }
+        }
+        else if ( node->getRendMethod() == erm_block ) {
+            for ( int i=0; i<node->getChildCount(); ++i ) {
+                auto child = node->getChildElementNode(i);
+                if ( child ) {
+                    RenderRectAccessor rect(child);
+                    collectCellBands(child, y + rect.getY(), bands);
+                }
+            }
+        }
+        else if ( node->getRendMethod() != erm_invisible ) {
+            bands.push_back({y, y + fmt.getHeight()});
+        }
+    }
+
+    static int cellContentShift(CCRTableCell * cell, int height, int available) {
+        if ( height >= available ) return 0;
+        switch ( cell->valign ) {
+            case 0: return cell->adjusted_baseline - cell->baseline;
+            case 2: return (available - height) / 2;
+            case 3: return available - height;
+            default: return 0;
+        }
+    }
+
+    static void addTallRowBreaks(LVRendPageContext & context, CCRTableRow * row,
+                                 int top, int & start, int & flags) {
+        LineBands bands;
+        for ( int i=0; i<row->cells.length(); ++i ) {
+            auto cell = row->cells[i];
+            if ( cell->rowspan != 1 ) return;
+            if ( cell->elem )
+                collectCellBands(cell->elem, cellContentShift(cell, cell->height, row->height), bands);
+        }
+        std::sort(bands.begin(), bands.end());
+        int end = 0;
+        for ( const auto & band : bands ) {
+            if ( end > 0 && band.start >= end && top + end > start && end < row->height ) {
+                context.AddLine(start, top + end, (flags & ~(7 << RN_SPLIT_AFTER)) | RN_LINE_FIXED_SPACING);
+                start = top + end;
+                flags &= ~(7 << RN_SPLIT_BEFORE);
+            }
+            end = std::max(end, band.end);
+        }
+    }
+
     int renderCells( LVRendPageContext & context )
     {
+        const bool record_lines = context.wantsLines() || context.inlineBoxTableLines;
         int rend_flags = elem->getDocument()->getRenderBlockRenderingFlags();
         // We should set, for each of the table children and sub-children,
         // its RenderRectAccessor fmt(node) x/y/w/h.
@@ -1699,7 +1797,7 @@ public:
             // Includes half of it here, and the other half when adding the row
             table_h += borderspacing_v_bottom;
         }
-        if ( context.wantsLines() ) {
+        if ( record_lines ) {
             // Includes table border top + full caption if any + table padding
             // top + half of borderspacing_v.
             // We ask for a split between these and the first row to be avoided,
@@ -1734,7 +1832,7 @@ public:
         // line in the matter of page splitting.)
         bool is_single_column = false;
         int min_row_height_for_split_by_line;
-        if ( context.wantsLines() && cols.length() == 1 && enhanced_rendering ) {
+        if ( record_lines && cols.length() == 1 && enhanced_rendering ) {
             is_single_column = true;
             // We actually don't know if splitting by line is better
             // than splitting by row. By-row might be better if it's
@@ -1765,8 +1863,6 @@ public:
             // (Note that a TD style height will still be applied if rendered
             // as erm_block (but not if erm_final), but vertical-align won't
             // be ensured. todo: make that consistent.)
-            // todo: we could also try to do that even if multi columns,
-            // by merging multiple cells' LVRendPageContext.
         }
 
         int i, j;
@@ -1857,7 +1953,7 @@ public:
                                 widows = (int)(elem_style->widows) - (int)(css_orphans_widows_1) + 1;
                                 // We use a LVRendPageContext that gathers links by line,
                                 // so we can transfer them line by line to the upper/main context
-                                row->single_col_context = new LVRendPageContext(NULL, context.getPageHeight());
+                                row->single_col_context = std::make_unique<LVRendPageContext>(nullptr, context.getPageHeight());
                                 row->single_col_context->AddLine(0, padding_top, RN_SPLIT_AFTER_AVOID);
                             }
                             int count = txform->GetLineCount();
@@ -1868,9 +1964,9 @@ public:
                                     int line_flags = 0;
                                     // Honor widows and orphans
                                     if (orphans > 1 && i > 0 && i < orphans)
-                                        line_flags |= RN_SPLIT_BEFORE_AVOID;
+                                        line_flags |= RN_SPLIT_BEFORE_AVOID | RN_LINE_ORPHAN_PROTECTION;
                                     if (widows > 1 && i < count-1 && count-1 - i < widows)
-                                        line_flags |= RN_SPLIT_AFTER_AVOID;
+                                        line_flags |= RN_SPLIT_AFTER_AVOID | RN_LINE_WIDOW_PROTECTION;
                                     // Honor line's own flags
                                     if (line->flags & LTEXT_LINE_SPLIT_AVOID_BEFORE)
                                         line_flags |= RN_SPLIT_BEFORE_AVOID;
@@ -1924,17 +2020,20 @@ public:
                         // Except when table is a single column, and we can just
                         // transfer lines to the upper context.
                         LVRendPageContext * cell_context;
+                        // Blaze: a stopped layout unwinds through the cell.
+                        std::unique_ptr<LVRendPageContext> owned_cell_context;
                         int rendflags = rend_flags;
                         if ( is_single_column ) {
-                            row->single_col_context = new LVRendPageContext(NULL, context.getPageHeight());
-                            cell_context = row->single_col_context;
+                            row->single_col_context = std::make_unique<LVRendPageContext>(nullptr, context.getPageHeight());
+                            cell_context = row->single_col_context.get();
                             // We want to avoid negative margins (if allowed in global flags) and
                             // going back the flow y, as the transfered lines would not reflect
                             // that, and we could get some small mismatches and glitches.
                             rendflags &= ~BLOCK_RENDERING_ALLOW_NEGATIVE_COLLAPSED_MARGINS;
                         }
                         else {
-                            cell_context = new LVRendPageContext( NULL, context.getPageHeight(), 0, false );
+                            owned_cell_context.reset( new LVRendPageContext( NULL, context.getPageHeight(), 0, false ) );
+                            cell_context = owned_cell_context.get();
                         }
                         // We request renderBlockElement() to give us back the baseline
                         // of the block as expected for tables
@@ -1967,7 +2066,6 @@ public:
                                     row->links.add( link_ids->at(n) );
                                 }
                             }
-                            delete cell_context;
                         }
                     }
                     // RenderRectAccessor needs to be updated after the call
@@ -2128,6 +2226,10 @@ public:
             if ( wanted > used ) {
                 // Cell lines were measured before vertical alignment. Keep
                 // the expanded row together instead of using those old offsets.
+                if ( is_single_column ) {
+                    for (int row = 0; row < nb_rows; ++row)
+                        rows[row]->keepCellLinks();
+                }
                 is_single_column = false;
                 int extra = wanted - used;
                 for (i=0; i<nb_rows; i++)
@@ -2188,6 +2290,7 @@ public:
         // DrawDocument() (Former crengine code did draw the border,
         // but it drew it OVER the cell content, for lack of accounting
         // it in cells placement and content width.)
+        int spanning_cell_end = 0;
         for (i=0; i<nb_rows; i++) {
             table_h += borderspacing_v_top;
             CCRTableRow * row = rows[i];
@@ -2211,7 +2314,7 @@ public:
                     fmt.setBottomOverflow( row->bottom_overflow );
                 }
             }
-            if ( context.wantsLines() && is_single_column ) {
+            if ( record_lines && is_single_column ) {
                 // Transfer lines from each row->single_col_context to main context
                 // (This has to be done before we update table_h)
                 int cur_y = table_y0 + table_h;
@@ -2262,7 +2365,7 @@ public:
             }
             table_h += row->height;
             table_h += borderspacing_v_bottom;
-            if ( context.wantsLines() && !is_single_column ) {
+            if ( record_lines && !is_single_column ) {
                 // Includes the row and half of its border_spacing above and half below.
                 if (avoid_pb_inside) {
                     // Avoid any split between rows
@@ -2296,10 +2399,18 @@ public:
                 }
                 if (is_rtl)
                     line_flags |= RN_LINE_IS_RTL;
-                context.AddLine(last_y, table_y0 + table_h, line_flags);
-                last_y = table_y0 + table_h;
+                const int row_end = table_y0 + table_h;
+                if ( row->bottom_overflow )
+                    spanning_cell_end = std::max(spanning_cell_end, row_end + row->bottom_overflow);
+                if ( enhanced_rendering && !table_axes.isVertical() && !is_ruby_table
+                        && row->height > context.getPageHeight() && last_y >= spanning_cell_end
+                        && row->links.length() == 0 ) {
+                    addTallRowBreaks(context, row, table_y0 + row->y, last_y, line_flags);
+                }
+                context.AddLine(last_y, row_end, line_flags);
+                last_y = row_end;
             }
-            // Add links gathered from this row's cells (even if ! context.wantsLines())
+            // Add links gathered from this row's cells (even if ! record_lines)
             // in case of imbricated tables)
             if (row->links.length() > 0) {
                 for ( int n=0; n<row->links.length(); n++ ) {
@@ -2323,7 +2434,7 @@ public:
         }
         table_h += table_border_bottom;
 
-        if ( context.wantsLines() ) {
+        if ( record_lines ) {
             // Any table->style->page-break-after AVOID or ALWAYS will be taken
             // care of by renderBlockElement(), so we can use AVOID here.
             if ( !enhanced_rendering )
@@ -2366,13 +2477,7 @@ public:
                     int cell_h = fmt.getHeight(); // original height that fit cell content
                     fmt.setHeight( row_h );
                     if ( cell_h < row_h ) {
-                        int pad = 0; // default when cell->valign=1 / top
-                        if (cell->valign == 0) // baseline
-                            pad = cell->adjusted_baseline - cell->baseline; // shift-down to align cell and row baselines
-                        else if (cell->valign == 2) // center
-                            pad = (row_h - cell_h)/2;
-                        else if (cell->valign == 3) // bottom
-                            pad = (row_h - cell_h);
+                        int pad = cellContentShift(cell, cell_h, row_h);
                         if ( pad == 0 ) // No need to update this cell
                             continue;
                         if ( cell->elem->getRendMethod() == erm_final ) {
@@ -2462,7 +2567,7 @@ public:
             // Cleanup rows' LVRendPageContext
             for ( i=0; i<rows.length(); i++ ) {
                 if ( rows[i]->single_col_context ) {
-                    delete rows[i]->single_col_context;
+                    rows[i]->single_col_context.reset();
                 }
             }
         }
@@ -2605,7 +2710,8 @@ int LVRendGetBaseFontWeight()
 /// have it looked up by walking up from node (see ldomNode::getDocFragmentIdx()).
 /// This walk-up is meant as a fallback for callers that don't already know
 /// the DocFragment they're working in.
-LVFontRef getFont(ldomNode * node, css_style_rec_t * style, int documentId, int docFragmentIdx)
+LVFontRef getFont(ldomNode * node, css_style_rec_t * style, int documentId, int docFragmentIdx,
+                  bool *usedFallbackWeight)
 {
     int sz;
     if ( style->font_size.type == css_val_em || style->font_size.type == css_val_ex ||
@@ -2629,6 +2735,14 @@ LVFontRef getFont(ldomNode * node, css_style_rec_t * style, int documentId, int 
         fw = (int)style->font_weight;
     else
         fw = 400;
+    auto *doc = node ? node->getDocument() : nullptr;
+    const auto flags = doc ? doc->getDocFlags() : 0;
+    const bool bookFontPolicy =
+        flags & (DOC_FLAG_REGULAR_FALLBACK_WEIGHT | DOC_FLAG_REGULAR_LIGHT_WEIGHTS);
+    const int fallbackWeight =
+        fw < 400 && (flags & DOC_FLAG_REGULAR_FALLBACK_WEIGHT) ? rend_font_base_weight : 0;
+    if (fw < 400 && (flags & DOC_FLAG_REGULAR_LIGHT_WEIGHTS))
+        fw = 400;
     fw += (rend_font_base_weight - 400);
     // Although the css standard does not regulate the use of weight over 900,
     //   https://www.w3.org/TR/CSS21/fonts.html#propdef-font-weight
@@ -2650,6 +2764,7 @@ LVFontRef getFont(ldomNode * node, css_style_rec_t * style, int documentId, int 
     // Blaze: a font of the book that was not read is read now.
     if (documentId != -1 && node && node->getDocument())
         node->getDocument()->koblazeReadFontsFor(style->font_name);
+    LVFontStyleContext styleContext{doc, fallbackWeight};
     LVFontRef fnt = fontMan->GetFont(
         sz,
         fw,
@@ -2659,7 +2774,9 @@ LVFontRef getFont(ldomNode * node, css_style_rec_t * style, int documentId, int 
         style->font_features.value, // (.type is always css_val_unspecified after setNodeStyle())
         documentId, true, // useBias=true, so that our preferred font gets used
         variations.empty() ? NULL : &variations,
-        docFragmentIdx);
+        docFragmentIdx, bookFontPolicy ? &styleContext : nullptr);
+    if (usedFallbackWeight)
+        *usedFallbackWeight = styleContext.usedFallbackWeight;
     //fnt = LVCreateFontTransform( fnt, LVFONT_TRANSFORM_EMBOLDEN );
     return fnt;
 }
@@ -3028,6 +3145,17 @@ bool is_length_relative_unit(css_length_t val)
 }
 
 #define DUMMY_IMAGE_SIZE 16
+// Blaze: an intrinsic dimension can round to zero. It provides no usable ratio.
+// A side can be millions of pixels, so multiply in 64 bits and keep the result in range.
+static int imageSideFromRatio(int size, int side, int base)
+{
+    if ( base == 0 )
+        return 0;
+    const lInt64 scaled = (lInt64)size * side / base;
+    const lInt64 limit = std::numeric_limits<int>::max() / 2;
+    return (int)( scaled > limit ? limit : scaled < -limit ? -limit : scaled );
+}
+
 bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, int container_width, int container_height, bool enforce_page_constraints ) {
     // We expect the <img>, <object>, <embed>, <svg> HTML/EPUB elements or the <image> FB2/SVG element
     if ( !enode->isImage() )
@@ -3235,11 +3363,11 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
                 // If we have both, reduce one or the other to keep aspect ratio
                 if ( width * native_height > height * native_width ) {
                     // width too large, reduce it to keep aspect ratio
-                    width = height * native_width / native_height;
+                    width = imageSideFromRatio(height, native_width, native_height);
                 }
                 else {
                     // height too large, reduce it to keep aspect ratio
-                    height = width * native_height / native_width;
+                    height = imageSideFromRatio(width, native_height, native_width);
                 }
             }
         }
@@ -3292,7 +3420,7 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
             w = width;
         }
         else { // We have a height but no width: get width to keep aspect ratio
-            w = height * native_width / native_height;
+            w = imageSideFromRatio(height, native_width, native_height);
         }
         // Ensure widths constraints
         if ( max_width >= 0 && w > max_width)
@@ -3304,7 +3432,7 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
             h = height;
         }
         else { // We have computed a width: get height to keep aspect ratio
-            h = w * native_height / native_width;
+            h = imageSideFromRatio(w, native_height, native_width);
         }
         // Ensure heights constraints
         // https://www.w3.org/TR/CSS21/visudet.html#min-max-heights says that when
@@ -3316,7 +3444,7 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
         if ( max_height >= 0 && h > max_height) {
             h = max_height;
             if ( width < 0 ) {
-                w = h * native_width / native_height;
+                w = imageSideFromRatio(h, native_width, native_height);
                 if ( max_width >= 0 && w > max_width)
                     w = max_width;
                 if ( w < min_width )
@@ -3326,7 +3454,7 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
         if ( h < min_height ) {
             h = min_height;
             if ( width < 0 ) {
-                w = h * native_width / native_height;
+                w = imageSideFromRatio(h, native_width, native_height);
                 if ( max_width >= 0 && w > max_width)
                     w = max_width;
                 if ( w < min_width )
@@ -3347,13 +3475,13 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
         // We follow them literally without thinking too much
         if ( max_width >= 0 && w > max_width ) {
             if ( max_height >= 0 && h > max_height ) {
-                if (max_width <= max_height * w / h ) { // rule 5
-                    int h2 = max_width * h / w;
+                if (max_width <= imageSideFromRatio(max_height, w, h) ) { // rule 5
+                    int h2 = imageSideFromRatio(max_width, h, w);
                     h = h2 > min_height ? h2 : min_height;
                     w = max_width;
                 }
                 else { // rule 6
-                    int w2 = max_height * w / h;
+                    int w2 = imageSideFromRatio(max_height, w, h);
                     w = w2 > min_width ? w2 : min_width;
                     h = max_height;
                 }
@@ -3363,7 +3491,7 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
                 h = min_height;
             }
             else { // rule 1 (similar to rule 5)
-                int h2 = max_width * h / w;
+                int h2 = imageSideFromRatio(max_width, h, w);
                 h = h2 > min_height ? h2 : min_height;
                 w = max_width;
             }
@@ -3374,22 +3502,22 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
                 h = max_height;
             }
             else { // rule 3 (similar to rule 6)
-                int w2 = max_height * w / h;
+                int w2 = imageSideFromRatio(max_height, w, h);
                 w = w2 > min_width ? w2 : min_width;
                 h = max_height;
             }
         }
         else if ( w < min_width ) {
             if ( h < min_height ) {
-                if (min_width <= min_height * w / h ) { // rule 7
-                    w = min_height * w / h;
+                if (min_width <= imageSideFromRatio(min_height, w, h) ) { // rule 7
+                    w = imageSideFromRatio(min_height, w, h);
                     if ( max_width >= 0 && w > max_width) {
                         w = max_width;
                     }
                     h = min_height;
                 }
                 else { // rule 8
-                    h = min_width * h / w;
+                    h = imageSideFromRatio(min_width, h, w);
                     if ( max_height >= 0 && h > max_height) {
                         h = max_height;
                     }
@@ -3397,7 +3525,7 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
                 }
             }
             else { // rule 2 (similar to rule 8)
-                h = min_width * h / w;
+                h = imageSideFromRatio(min_width, h, w);
                 if ( max_height >= 0 && h > max_height) {
                     h = max_height;
                 }
@@ -3405,7 +3533,7 @@ bool getStyledImageSize( ldomNode * enode, int & img_width, int & img_height, in
             }
         }
         else if ( h < min_height ) { // rule 4 (similar to rule 7)
-            w = min_height * w / h;
+            w = imageSideFromRatio(min_height, w, h);
             if ( max_width >= 0 && w > max_width) {
                 w = max_width;
             }
@@ -5204,6 +5332,7 @@ void copystyle( css_style_ref_t source, css_style_ref_t dest )
     dest->line_break = source->line_break;
     dest->word_break = source->word_break;
     dest->box_sizing = source->box_sizing;
+    dest->object_fit = source->object_fit;
     dest->caption_side = source->caption_side;
     dest->ruby_position = source->ruby_position;
     dest->content = source->content ;
@@ -5929,11 +6058,11 @@ int renderBlockElementLegacy( LVRendPageContext & context, ldomNode * enode, int
                     if (orphans > 1 && i > 0 && i < orphans)
                         // with orphans:2, and we're the 2nd line (i=1), avoid split before
                         // so we stick to first line
-                        line_flags |= RN_SPLIT_AVOID << RN_SPLIT_BEFORE;
+                        line_flags |= RN_SPLIT_BEFORE_AVOID | RN_LINE_ORPHAN_PROTECTION;
                     if (widows > 1 && i < count-1 && count-1 - i < widows)
                         // with widows:2, and we're the last before last line (i=count-2),
                         // avoid split after so we stick to last line
-                        line_flags |= RN_SPLIT_AVOID << RN_SPLIT_AFTER;
+                        line_flags |= RN_SPLIT_AFTER_AVOID | RN_LINE_WIDOW_PROTECTION;
 
                     context.AddLine(rect.top + line->y + padding_top,
                         rect.top + line->y + line->height + padding_top, line_flags);
@@ -10223,15 +10352,16 @@ void renderBlockElementEnhanced( FlowState * flow, ldomNode * enode, int x, int 
                     // surroundings.
 
                     // Honor widows and orphans
-                    // Blaze: tag widow and orphan lines with RN_LINE_PARAGRAPH_PROTECTION, so the page splitter can tell a gap they cause from other keep-together gaps.
+                    // Blaze: Keep these boundaries for the oversized-group fallback.
+                    // RN_LINE_PARAGRAPH_PROTECTION separately classifies gaps for page spacing.
                     if (orphans > 1 && i > 0 && i < orphans)
                         // with orphans:2, and we're the 2nd line (i=1), avoid split before
                         // so we stick to first line
-                        line_flags |= RN_SPLIT_BEFORE_AVOID | RN_LINE_PARAGRAPH_PROTECTION;
+                        line_flags |= RN_SPLIT_BEFORE_AVOID | RN_LINE_ORPHAN_PROTECTION | RN_LINE_PARAGRAPH_PROTECTION;
                     if (widows > 1 && i < count-1 && count-1 - i < widows)
                         // with widows:2, and we're the last before last line (i=count-2),
                         // avoid split after so we stick to last line
-                        line_flags |= RN_SPLIT_AFTER_AVOID | RN_LINE_PARAGRAPH_PROTECTION;
+                        line_flags |= RN_SPLIT_AFTER_AVOID | RN_LINE_WIDOW_PROTECTION | RN_LINE_PARAGRAPH_PROTECTION;
 
                     // Honor line's own flags (used when filling space when
                     // clearing floats)
@@ -10285,7 +10415,32 @@ void renderBlockElementEnhanced( FlowState * flow, ldomNode * enode, int x, int 
                     const bool beside_float = spacing.avoidsFloats() &&
                         (flow->hasFloatRunningAtY(flow->flowPos(), lh) || flow->hasCarriedInitialLetterAtY(flow->flowPos()));
                     line_flags |= spacing.lineFlags(*line, i, count, beside_float);
-                    flow->addContentLine(lh, line_flags, line->baseline);
+                    // Blaze: paginate a solitary tall inline box at its inner line
+                    // boundaries, keeping its original baseline and total height.
+                    const auto inner = line->word_count == 1 && (line->words[0].flags & LTEXT_WORD_IS_INLINE_BOX)
+                        ? txform->GetSrcInfo(line->words[0].src_text_index)->o.lines : NULL;
+                    if ( inner && lh > flow->getPageHeight() && !flow->isVertical() ) {
+                        const auto & word = line->words[0];
+                        int offset = line->baseline - word.o.baseline + word.y;
+                        int start = 0;
+                        for ( int j=0; j<inner->length(); ++j ) {
+                            bool last = j == inner->length()-1;
+                            int end = last ? lh : std::min(lh, std::max(start, offset + (*inner)[j].end));
+                            int before = RN_GET_SPLIT_BEFORE((*inner)[j].flags);
+                            int after = RN_GET_SPLIT_AFTER((*inner)[j].flags);
+                            if ( j == 0 ) before = std::max(before, RN_GET_SPLIT_BEFORE(line_flags));
+                            if ( last ) after = std::max(after, RN_GET_SPLIT_AFTER(line_flags));
+                            int flags = (before << RN_SPLIT_BEFORE) | (after << RN_SPLIT_AFTER) | RN_LINE_FIXED_SPACING;
+                            flags |= (*inner)[j].flags & (RN_LINE_ORPHAN_PROTECTION | RN_LINE_WIDOW_PROTECTION);
+                            if ( j == 0 ) flags |= line_flags & RN_LINE_ORPHAN_PROTECTION;
+                            if ( last ) flags |= line_flags & RN_LINE_WIDOW_PROTECTION;
+                            flow->addContentLine(end-start, flags, last ? line->baseline-start : NO_BASELINE_UPDATE);
+                            start = end;
+                        }
+                    }
+                    else {
+                        flow->addContentLine(lh, line_flags, line->baseline);
+                    }
 
                     // See if there are links to footnotes in that line, and add
                     // a reference to it so page splitting can bring the footnotes
@@ -11770,6 +11925,7 @@ void setNodeStyle( ldomNode * enode, css_style_ref_t parent_style, LVFontRef par
     UPDATE_STYLE_FIELD( float_, css_f_inherit );
     UPDATE_STYLE_FIELD( clear, css_c_inherit );
     UPDATE_STYLE_FIELD( box_sizing, css_bs_inherit );
+    UPDATE_STYLE_FIELD( object_fit, css_of_inherit );
     UPDATE_STYLE_FIELD( border_style_top, css_border_inherit );
     UPDATE_STYLE_FIELD( border_style_right, css_border_inherit );
     UPDATE_STYLE_FIELD( border_style_bottom, css_border_inherit );
@@ -11802,9 +11958,12 @@ void setNodeStyle( ldomNode * enode, css_style_ref_t parent_style, LVFontRef par
     // font-family (and our internal font-name)
     if ( pstyle->font_family == css_ff_inherit ) {
         pstyle->font_family = parent_style->font_family;
-        // Also set the name of the font already resolved (via enode->initNodeFont)
-        // for the parent node
-        pstyle->font_name = parent_font.get()->getTypeFace();
+        // Kobalt needs the original family list to tell whether the inherited
+        // face came from publisher CSS or from the reader's fallback.
+        if (doc->getDocFlags() & (DOC_FLAG_REGULAR_FALLBACK_WEIGHT | DOC_FLAG_REGULAR_LIGHT_WEIGHTS))
+            pstyle->font_name = parent_style->font_name;
+        else
+            pstyle->font_name = parent_font.get()->getTypeFace();
     }
 
     // font_features (font-variant/font-feature-settings)
@@ -11857,14 +12016,30 @@ void setNodeStyle( ldomNode * enode, css_style_ref_t parent_style, LVFontRef par
     case css_fw_bold:
         pstyle->font_weight = 700;
         break;
-    case css_fw_bolder:
-        if (parent_style->font_weight < 400)
+    case css_fw_bolder: {
+        int parentWeight = parent_style->font_weight;
+        const auto flags = doc->getDocFlags();
+        // Resolve emphasis relative to regular when the reader raised the
+        // parent's light weight. A publisher face can also draw at regular
+        // because of the font's own weights, which leaves CSS inheritance alone.
+        if (parentWeight < 400) {
+            bool parentRaised = flags & DOC_FLAG_REGULAR_LIGHT_WEIGHTS;
+            if (flags & DOC_FLAG_REGULAR_FALLBACK_WEIGHT) {
+                if (auto *parent = enode->getParentNode())
+                    getFont(parent, parent_style.get(), doc->getFontContextDocIndex(),
+                            DOC_FRAGMENT_IDX_UNKNOWN, &parentRaised);
+            }
+            if (parentRaised)
+                parentWeight = 400;
+        }
+        if (parentWeight < 400)
             pstyle->font_weight = 400;
-        else if (parent_style->font_weight < 600)
+        else if (parentWeight < 600)
             pstyle->font_weight = 700;
         else
             pstyle->font_weight = 900;
         break;
+    }
     case css_fw_lighter:
         if (parent_style->font_weight < 400)
             pstyle->font_weight = 100;

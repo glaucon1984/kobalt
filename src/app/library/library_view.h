@@ -2,6 +2,7 @@
 #include "ui/controls/panels.h"
 #include "library/library_index.h"
 #include "platform/api/keyboard_controller.h"
+#include "platform/api/reader_update.h"
 #include <functional>
 #include <optional>
 
@@ -37,7 +38,7 @@ class LibraryView final : public ui::Panel
 {
 public:
     LibraryView(const Index &index, std::function<QString(const QString &)> coverPath,
-                QWidget *parent = nullptr);
+                QWidget *parent = nullptr, QString fixedBookFolder = {});
     ~LibraryView() override;
     // Call after the index changes. While scanning, the view redraws at most
     // once a second, which keeps e-paper refreshes down.
@@ -66,7 +67,9 @@ public:
     // the book is not in the Library.
     QString bookFor(const SavedWord &word) const;
     std::function<void(const QString &key, Book::Mark mark)> markBook;
-    std::function<void()> addFolder, openFile, rescan;
+    CheckForUpdate checkForUpdate;
+    UpdateChannelPreference updatePreference;
+    std::function<void()> addFolder, openFile, rescan, exitApp;
     std::function<void(const Settings &settings)> settingsChanged;
     // On Android a book opened on its own is Kobalt's copy, which removal
     // deletes. The confirmation says so.
@@ -82,6 +85,7 @@ protected:
 
 private:
     const Index &index;
+    const QString fixedBookFolder;
     std::function<QString(const QString &)> coverPath;
     ui::CellButton *search, *more, *closeSearch;
     QVector<ui::CellButton *> modes;
@@ -108,7 +112,7 @@ private:
     QTimer *throttle;
     bool scanning = false, searching = false, dark = false;
     int found = 0;
-    void arrange();
+    void arrange(bool showPager);
     void rebuild(bool keepPage = true);
     void applySettings(const Settings &settings);
     void showBookMenu(const QString &key);

@@ -7,6 +7,8 @@
 #include <cstdint>
 
 namespace kobalt {
+bool strongPageTurnRefreshSupported();
+
 enum class PageAnimationResult { None, Passthrough, Swept, Fallback };
 
 // MTK and i.MX band submission adapted from NickelDissolve (MIT; see its notice).

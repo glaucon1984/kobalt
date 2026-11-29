@@ -3,6 +3,7 @@
 #include "library/library_store.h"
 #include <QMainWindow>
 #include <QTimer>
+#include <QVariantAnimation>
 
 #include <functional>
 
@@ -13,6 +14,9 @@ class QActionGroup;
 class QAction;
 class QLabel;
 class QPushButton;
+class QCheckBox;
+class QScrollArea;
+class QSlider;
 
 namespace kobalt::standalone {
 class WidgetCanvas;
@@ -37,9 +41,12 @@ public:
 
     ReaderWindow *readerWindow() const { return controller.window(); }
 
+    QWidget *libraryWidget();
+
     bool idle() const { return controller.idle(); }
 
 signals:
+    void profileResetConfirmed();
     void engineMonitorRequested();
     void bookOpened();
     void bookFailed(QString error);
@@ -61,6 +68,10 @@ private:
     library::Store store;
     // The library entry of the book being read.
     QString openedKey;
+    // The white paper behind the device. It sits in a scroll area, so a
+    // fixed zoom larger than the window can scroll.
+    QWidget *stage;
+    QScrollArea *scroller;
     QStackedWidget *stack;
     DeviceFrame *deviceFrame;
     standalone::StartScreen *start;
@@ -71,20 +82,65 @@ private:
     int screenPreset = 1, renderingDpi = 300, textSize = 100;
     bool touchCursorVisible = false, touchCursorPressed = false;
     void setTouchCursor(bool visible, bool pressed = false);
+    bool overStage(QPoint global) const;
     QTimer resizeTimer;
     QMetaObject::Connection screenChanged, logicalDpiChanged, physicalDpiChanged;
+    bool resetOnClose = false;
     bool closing = false, repairPending = false, failed = false;
     bool phonePreview() const;
-    // An e-reader preview can sleep, wake and power off as a Kobo does. The
-    // reader gets the same calls as from the Kobo host, so sleep and
-    // shutdown behavior can be checked on the Mac.
-    QPushButton *sleepButton, *powerButton;
+    QPushButton *powerButton;
     QLabel *offScreen;
-    bool deviceAsleep = false, poweredOff = false;
-    bool ereaderPreview() const;
-    void setDeviceAsleep(bool asleep);
-    void setPoweredOff(bool off);
+    // The old page, shown while a text size change builds a new reader window.
+    QLabel *reloadFrame;
+
+    enum PanelPreview { NoSimulation, Kaleido, Carta1300 };
+
+    QComboBox *refreshPreviewPicker;
+    QLabel *refreshFlash;
+    enum class Waveform { Immediate, Ui, Direct, Text, Strong, Cleanup };
+
+    struct RefreshUpdate
+    {
+        Waveform waveform = Waveform::Immediate;
+        QRegion region;
+        QRegion damage;
+    };
+
+    QVariantAnimation refreshTransition;
+    RefreshUpdate submittedRefresh, waitingRefresh, activeRefresh;
+    QImage displayedFrame, renderedFrame, refreshSource, refreshTarget;
+    QRegion pendingDirectRefresh, dragRefreshArea;
+    QTimer captureRefreshTimer;
+    bool capturingRefresh = false;
+    int refreshStep = -1;
+    bool refreshPreviewActive() const;
+    void clearRefreshPreview();
+    void previewRefresh(const QRegion &damage);
+    void captureRefreshFrame();
+    void startRefresh();
+    void showRefreshStep(qreal progress);
+    void presentRefresh(const QImage &image, const QRegion &region);
+    enum class PowerState { Awake, Asleep, Locked, Off };
+    PowerState powerState = PowerState::Awake;
+    QAction *sleepAction, *shutdownAction, *lockOnWake;
+    QImage powerFrame;
+    void fitPowerFrame();
+    void showPowerFrame(const QImage &image, const QString &fallback);
+    void sleepOrWake();
+    void togglePower();
+    QString previewClock() const;
+    BatteryStatus previewBattery() const;
+    QImage libraryPowerFrame(bool poweredOff) const;
     void updateDeviceControls();
+    // The status bar sizes an e-reader or phone preview. Automatic fits it
+    // to the window. A fixed zoom is a percentage of the device's real size
+    // on this display.
+    QCheckBox *zoomAutomatic;
+    QSlider *zoomSlider;
+    QLabel *zoomLabel;
+    int zoomPercent = 0; // 0 is Automatic.
+    qreal realSizeScale() const;
+    void updateZoomControls();
     QSize pixels() const;
     void sizeCanvas();
     void watchScreen(QScreen *screen);

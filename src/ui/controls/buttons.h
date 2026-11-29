@@ -233,6 +233,7 @@ public:
     CaptionButton(ControlIcon icon, QWidget *parent);
     CaptionButton(Presentation presentation, QWidget *parent);
     QSize sizeHint() const override;
+    static int compactActionWidth(const QString &label);
 
     Presentation presentation() const { return mode; }
 
@@ -246,7 +247,8 @@ public:
         update();
     }
 
-    void setDescription(const QString &text);
+    enum class DescriptionStyle { Standard, Information };
+    void setDescription(const QString &text, DescriptionStyle style = DescriptionStyle::Standard);
 
     void setValueCaption(bool enabled)
     {
@@ -262,13 +264,6 @@ public:
 
     // Typeface rows reserve an Aa sample before their chevron.
     void setTypefacePreview(const QString &face);
-
-    void setIconStylePreview(IconStyle style)
-    {
-        previewIcons = true;
-        previewStyle = style;
-        update();
-    }
 
     void setSample(QWidget *sample);
 
@@ -308,9 +303,8 @@ private:
     Presentation mode;
     ControlIcon glyph = ControlIcon::Link;
     QString note, previewFace, description;
+    DescriptionStyle descriptionStyle = DescriptionStyle::Standard;
     QWidget *rowSample = nullptr;
-    bool previewIcons = false;
-    IconStyle previewStyle = IconStyle::Monochrome;
     QFont previewFont;
     int previewDensity = 0;
     Edges rule;

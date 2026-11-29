@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <jpeglib.h>
 #include "check.h"
+#include "epub_fixture.h"
 
 // A stored EPUB with the given members, enough for directory inspection.
 static QByteArray storedEpub(const QList<QPair<QByteArray, QByteArray>> &members)
@@ -469,13 +470,7 @@ static void checkKoboStyleHacks()
         data[QString::fromUtf8(file.first)] = file.second;
         sizes[QString::fromUtf8(file.first)] = file.second.size();
     }
-    auto resources = std::make_shared<kobalt::ResourceCache>(
-            data.keys(),
-            [data](const QString &name, const kobalt::ResourceCache::Sink &sink, QString *) {
-                const auto bytes = data.value(name);
-                return sink(bytes.constData(), bytes.size());
-            },
-            std::make_shared<std::atomic_bool>(false));
+    auto resources = kobalt::test::memoryResources(data);
     kobalt::EngineDocument streamed(kobalt::test::readerFonts()),
             preview(kobalt::test::readerFonts());
     require(streamed.openResources(resources, sizes, QSize(800, 1000), settings, &error),
@@ -895,6 +890,31 @@ static void checkRasterScaling()
     }
 }
 
+static void checkBlackGlyphCoverage()
+{
+    lUInt32 pixels[256];
+    lUInt8 mask[256];
+    LVColorDrawBuf buffer(256, 1, reinterpret_cast<lUInt8 *>(pixels), 32);
+    const lUInt32 ink = 0;
+    for (int channel = 0; channel < 256; ++channel) {
+        const lUInt32 paper = qRgba(channel, 255 - channel, channel ^ 0x55, 128);
+        for (int coverage = 0; coverage < 256; ++coverage) {
+            pixels[coverage] = paper;
+            mask[coverage] = lUInt8(coverage);
+        }
+        buffer.Draw(0, 0, mask, 256, 1, &ink);
+        for (int coverage = 0; coverage < 256; ++coverage) {
+            const auto blend = [coverage](int value) {
+                return coverage == 255 ? 0 : (value * (255 - ((coverage * 255) >> 8))) >> 8;
+            };
+            const lUInt32 expected = coverage
+                    ? qRgba(blend(qRed(paper)), blend(qGreen(paper)), blend(qBlue(paper)), 0)
+                    : paper;
+            require(pixels[coverage] == expected, "Black glyph changed the source-over result");
+        }
+    }
+}
+
 static void checkDrawPalette()
 {
     LVColorDrawBuf color(2, 2, 32);
@@ -997,17 +1017,8 @@ static void checkCssDensity()
                     QByteArray(
                             "<html xmlns='http://www.w3.org/1999/xhtml'><body><p style='margin:0'><img src='art.png' style='")
                     + styles[i] + "'/></p></body></html>";
-            QMap<QString, qint64> lengths;
-            for (auto it = data.cbegin(); it != data.cend(); ++it)
-                lengths[it.key()] = it.value().size();
-            auto resources = std::make_shared<kobalt::ResourceCache>(
-                    data.keys(),
-                    [data](const QString &name, const kobalt::ResourceCache::Sink &sink,
-                           QString *) {
-                        const auto bytes = data.value(name);
-                        return sink(bytes.constData(), bytes.size());
-                    },
-                    std::make_shared<std::atomic_bool>(false));
+            const auto lengths = kobalt::test::resourceSizes(data);
+            auto resources = kobalt::test::memoryResources(data);
             kobalt::EngineDocument model(kobalt::test::readerFonts());
             QString error;
             const auto settings = kobalt::qt::object({ { "font_pixels", 40 },
@@ -1711,8 +1722,9 @@ int main(int argc, char **argv)
         require(invalid.open(QIODevice::WriteOnly), "Cannot create invalid font");
         invalid.write("not a font");
         invalid.close();
-        const auto catalog =
-                kobalt::discoverReadingFonts({ bundled, temp.path() + "/absent", side });
+        auto catalog = kobalt::discoverReadingFonts({ bundled, temp.path() + "/absent", side });
+        kobalt::sortFontSections(catalog, false);
+        QStringList supplementalFamilies;
         int core = 0, variableCore = 0, sideloaded = 0, interface = 0, arabicFallback = 0,
             hebrewFallback = 0;
         for (const auto &font : catalog) {
@@ -1728,6 +1740,9 @@ int main(int argc, char **argv)
             } else if (font.origin == kobalt::FontOrigin::Interface) {
                 ++interface;
                 if (font.files.first().contains("/ebook-supplemental/")) {
+                    require(kobalt::fontSection(font) == kobalt::FontSection::Supplemental,
+                            "Kobalt Collection family appeared in the wrong section");
+                    supplementalFamilies.append(kobalt::fontDisplayName(font.family));
                     require(font.files.size() == 4, "Supplemental reading family lost a style");
                 } else if (font.family == "IBM Plex Sans") {
                     require(font.files.size() == 3, "Bundled control family lost a style");
@@ -1775,13 +1790,22 @@ int main(int argc, char **argv)
         const auto coreFiles =
                 QJsonDocument::fromJson(collection.readAll()).object().value("files").toArray();
         require(!coreFiles.isEmpty() && coreFiles.size() % 4 == 0, "Core collection lost a style");
-        require(core == coreFiles.size() / 4 + variableCore && sideloaded == 1 && interface == 23
-                        && arabicFallback == 1 && hebrewFallback == 1,
+        const QStringList expectedSupplemental{ "Adelph",   "Alegreya",  "Aleo",    "Alizar",
+                                                "Andada",   "Appleton",  "Basker",  "Cartisse",
+                                                "Caslon",   "Castoro",   "Clara",   "Elstob",
+                                                "Erewhon",  "Halcyon",   "Membo",   "Publica",
+                                                "Readerly", "Sable",     "Scarlet", "Technical",
+                                                "Yrsa",     "Zilla Slab" };
+        require(supplementalFamilies == expectedSupplemental, "Wrong Kobalt Collection order");
+        require(core == coreFiles.size() / 4 + variableCore && sideloaded == 1
+                        && interface == 11 + expectedSupplemental.size() && arabicFallback == 1
+                        && hebrewFallback == 1,
                 "Core collection or font catalog incomplete");
         require(kobalt::fontFamilyKey("KF Libron") == kobalt::fontFamilyKey("Libron"),
                 "Legacy font alias changed");
     }
     checkDrawPalette();
+    checkBlackGlyphCoverage();
     checkRasterScaling();
     checkGif();
     checkSvg();
@@ -3534,6 +3558,41 @@ int main(int argc, char **argv)
         require(variable.style(32, 120, variableFace.family, 36)
                         && variable.weight() == normalWeight,
                 "Static thickness replaced the saved variable weight");
+
+        const auto weightSettings = kobalt::qt::object(
+                { { "font_face", variableFace.family }, { "font_weight", initialWeight } });
+        kobalt::EngineDocument light(kobalt::test::readerFonts()),
+                regularWeight(kobalt::test::readerFonts());
+        light.setUserStyleSheet("p { font-weight:200 !important; }");
+        regularWeight.setUserStyleSheet("p { font-weight:400 !important; }");
+        require(light.open(styledBytes, variable.viewport(), weightSettings, &error)
+                        && regularWeight.open(styledBytes, variable.viewport(), weightSettings,
+                                              &error),
+                qPrintable(error));
+        require(light.image(0) == regularWeight.image(0),
+                "Light publisher text did not render at the selected variable weight");
+    }
+    {
+        kobalt::EngineDocument weighted(kobalt::test::readerFonts()),
+                reopenedWeight(kobalt::test::readerFonts());
+        require(weighted.open(styledBytes, { 1072, 1328 },
+                              { { "font_face", "Playpen Sans" }, { "font_weight", 400 } }, &error),
+                qPrintable(error));
+        const auto regularPage = weighted.image(0);
+        require(weighted.setWeight(200), "Cannot select the light variable weight");
+        const auto lightPage = weighted.image(0);
+        require(lightPage != regularPage, "Light and regular variable weights look the same");
+        require(weighted.applyAppearance(
+                        kobalt::appearance::Patch({ { "normalize_light_weights", true } }))
+                        && weighted.image(0) == regularPage && weighted.weight() == 200,
+                "Normalization did not raise the rendered variable weight or keep the saved weight");
+        require(reopenedWeight.open(styledBytes, weighted.viewport(), weighted.state(), &error)
+                        && reopenedWeight.image(0) == regularPage && reopenedWeight.weight() == 200,
+                "A reopened book did not restore its normalized layout and saved weight");
+        require(weighted.applyAppearance(
+                        kobalt::appearance::Patch({ { "normalize_light_weights", false } }))
+                        && weighted.image(0) == lightPage,
+                "Turning off normalization did not restore the selected light weight");
     }
     const int weightPages = model.pages();
     const auto weightAnchor = model.position();

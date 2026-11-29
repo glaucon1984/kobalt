@@ -1,5 +1,11 @@
 #include "platform/posix/diagnostics.h"
 #include "window.h"
+#include "screen_route.h"
+#include <QCommandLineParser>
+#include "services.h"
+#include <QIcon>
+#include <QProcess>
+#include <QMessageBox>
 #include "engine_monitor.h"
 #include "assets/assets.h"
 #include "assets/bundled_fonts.h"
@@ -48,7 +54,25 @@ int main(int argc, char **argv)
     Application app(argc, argv);
     app.setApplicationName(QStringLiteral(KOBALT_PROFILE_NAME));
     app.setOrganizationName("Kobalt");
+    QCommandLineParser parser;
+    parser.addHelpOption();
+    parser.addPositionalArgument("book", "EPUB to open", "[book]");
+    parser.addOption({ "screen", "Press widget IDs in order and stop at the last visible ID.",
+                       "library|reader/id/.../destination" });
+    parser.process(app);
+    const auto books = parser.positionalArguments();
+    const auto route = parser.value("screen").split('/');
+    if (books.size() > 1
+        || (parser.isSet("screen")
+            && (route.size() < 2 || route.contains(QString())
+                || (route.first() != "library" && route.first() != "reader")
+                || (route.first() == "library" && !books.isEmpty()))))
+        parser.showHelp(2);
     app.setStyle("Fusion");
+#ifdef Q_OS_MACOS
+    const auto iconPath = QCoreApplication::applicationDirPath() + "/../Resources/Kobalt.icns";
+    app.setWindowIcon(QIcon(iconPath));
+#endif
     AssetBundle assets(QDir(QCoreApplication::applicationDirPath())
                                .absoluteFilePath(QStringLiteral(KOBALT_RUNTIME_ASSET_PATH)),
                        QStringLiteral(KOBALT_VERSION));
@@ -67,40 +91,60 @@ int main(int argc, char **argv)
     const auto root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     setDiagnosticSystem(platform::processDiagnosticSystem());
     initializeDiagnostics(root + "/diagnostics");
-    desktop::Window window(storage::Paths{ root + "/config" },
-                           engineFontInputs(assets, {}, root + "/fonts"),
-                           placeholderFontFamily(assets, copies));
-    window.resize(window.size().boundedTo(app.primaryScreen()->availableGeometry().size()
-                                          - QSize(80, 80)));
-    app.open = [&window](const QString &path) {
-        window.openBook(path);
+    bool reset = false;
+    const auto run = [&] {
+        desktop::Window window(storage::Paths{ root + "/config" },
+                               engineFontInputs(assets, {}, root + "/fonts"),
+                               placeholderFontFamily(assets, copies));
+        window.resize(window.size().boundedTo(app.primaryScreen()->availableGeometry().size()
+                                              - QSize(80, 80)));
+        app.open = [&window](const QString &path) {
+            window.openBook(path);
+            window.show();
+            window.raise();
+        };
+        desktop::EngineMonitor monitor(&window);
+        setDiagnosticObserver(monitor.observer());
+        QObject::connect(&window, &desktop::Window::engineMonitorRequested, &monitor, [&monitor] {
+            monitor.show();
+            monitor.raise();
+            monitor.activateWindow();
+        });
+        QObject::connect(&window, &desktop::Window::profileResetConfirmed, &app, [&] {
+            reset = true;
+            app.quit();
+        });
         window.show();
-        window.raise();
+        if (qgetenv("KOBALT_ENGINE_MONITOR") == "1") {
+            const QRect available = app.primaryScreen()->availableGeometry();
+            window.move(available.topLeft());
+            monitor.resize(qMax(640, available.width() - window.frameGeometry().width() - 24),
+                           qMin(800, available.height() - 60));
+            monitor.move(
+                    qMin(available.right() - monitor.width(), window.frameGeometry().right() + 16),
+                    available.top() + 24);
+            monitor.show();
+        }
+        const auto path = app.pending.isEmpty() ? books.value(0) : app.pending;
+        if (parser.isSet("screen")) {
+            desktop::openScreen(window, route, path);
+        } else if (!path.isEmpty()) {
+            QTimer::singleShot(0, &window, [&window, path] { window.openBook(path); });
+        }
+        const int result = app.exec();
+        app.open = {};
+        setDiagnosticObserver({});
+        return result;
     };
-    desktop::EngineMonitor monitor(&window);
-    setDiagnosticObserver(monitor.observer());
-    QObject::connect(&window, &desktop::Window::engineMonitorRequested, &monitor, [&monitor] {
-        monitor.show();
-        monitor.raise();
-        monitor.activateWindow();
-    });
-    window.show();
-    if (qgetenv("KOBALT_ENGINE_MONITOR") == "1") {
-        const QRect available = app.primaryScreen()->availableGeometry();
-        window.move(available.topLeft());
-        monitor.resize(qMax(640, available.width() - window.frameGeometry().width() - 24),
-                       qMin(800, available.height() - 60));
-        monitor.move(qMin(available.right() - monitor.width(), window.frameGeometry().right() + 16),
-                     available.top() + 24);
-        monitor.show();
+    const int result = run();
+    if (reset) {
+        pauseDiagnostics(true);
+        const auto error = desktop::removeDesktopProfile(root);
+        if (!error.isEmpty())
+            QMessageBox::warning(nullptr, QObject::tr("Reset Kobalt Profile"), error);
+        if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), {}))
+            QMessageBox::warning(nullptr, QObject::tr("Restart Kobalt"),
+                                 QObject::tr("Please open Kobalt again."));
     }
-    const auto args = app.arguments();
-    const auto path = !app.pending.isEmpty() ? app.pending
-            : args.size() > 1                ? args.at(1)
-                                             : QString();
-    if (!path.isEmpty())
-        QTimer::singleShot(0, &window, [&window, path] { window.openBook(path); });
-    const int result = app.exec();
-    setDiagnosticObserver({});
     return result;
 }

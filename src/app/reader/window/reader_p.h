@@ -140,11 +140,11 @@ public:
     void finishStorageSave(std::function<void(bool)> finished, bool nativeAllowed = true) override;
     void setOpeningSaveState(OpeningSaveState state) override;
     bool openingSaveParked() const override;
+    bool canReload() const override;
     void prepareUsb(std::function<void()> finished, bool save = false) override;
     void showShutdownNotice(bool restarting) override;
     void prepareShutdown(std::function<void()> finished, bool allowFailedSave = false) override;
     sleep::Snapshot powerScreenSnapshot() override;
-    sleep::Snapshot presentedSleepSnapshot() const override;
     void sleepReader(bool externalScreenVisible) override;
 
     bool pendingNetworkSync() const override
@@ -277,7 +277,7 @@ private:
                               std::function<void(QString)> styleChanged = {},
                               const QString &note = {});
 
-    bool colorAnnotations() const { return services.colorDisplay && services.colorDisplay(); }
+    bool hasColorDisplay() const { return services.colorDisplay && services.colorDisplay(); }
 
     QString annotationColor = "yellow", annotationSelectedColor = "yellow";
     QString annotationStyle = "shaded", annotationSelectedStyle = "shaded";
@@ -403,6 +403,10 @@ private:
     void buildSettings(QWidget *parent);
     void startPlugins();
     void connectPluginSettings();
+    bool wifiConnected = false;
+    UpdateChannel savedUpdateChannel() const;
+    void checkForAutomaticUpdate();
+    void showUpdateOffer(const QString &version, std::function<void()> install);
     void connectSettingsPage(SettingsPage section);
     void prepareNewWidgets(QWidget *root);
     void showZenSettings();
@@ -459,7 +463,12 @@ private:
     void cancelWifiPowerAtSleep();
     void finishKosyncPresentation();
     void prepareAnnotationPresentation(std::function<void(bool)> finished);
+    bool kosyncChoiceReady() const;
+    bool kosyncCanAutoApply() const;
     void showKosyncChoice();
+    void openKosyncChoice(const kosync::Progress &remote,
+                          const SyncedPositionDescription *description = nullptr);
+    bool applyKosyncPosition(const QString &position);
     bool kosyncEreaderPreview() const;
     void updateKosyncFeatures();
     void syncKosyncWhileReading();
@@ -496,6 +505,7 @@ private:
     qint64 kosyncSubmitted = 0;
     bool kosyncPositionFailed = false;
     bool kosyncPromptDeferred = false;
+    bool kosyncComparing = false;
     void showFontPicker();
     void showFontDefaultDialog(const QString &face, bool instructions);
     void buildNotices();
@@ -503,6 +513,7 @@ private:
     static QEvent::Type lightCommandEventType();
     void dispatchLightGesture();
     void connectPageInput();
+    void tapPage(QPoint point, quint32 sourceTime);
     // The phases of refresh(), in this order.
     bool publishPendingDarkMode();
     void syncFrameState();
@@ -575,7 +586,7 @@ private:
     BatteryStatus sleepBattery;
     quint64 sleepCoverRequest = 0;
     Qt::ScreenOrientation sleepOrientation = Qt::PrimaryOrientation;
-    bool sleepNeedsImageCleanup = true, sleepFramePresented = false;
+    bool sleepNeedsImageCleanup = true;
     QTimer *clockTimer = nullptr;
     // The local date, minute of the day and UTC offset distinguish repeated
     // minutes after standby or a time zone change.
@@ -882,13 +893,25 @@ private:
     void goToPassage(const QString &target, bool pinnedShortcut = false);
     kobalt::DictionaryPanel *dictionaryPanel = nullptr;
     std::unique_ptr<kobalt::DictionaryService> dictionary;
-    QString lookupText;
+
+    struct DictionaryVisit
+    {
+        QString query;
+        kobalt::DictionaryResult result;
+        int page = 0;
+        QPair<int, int> definitionWord = {};
+    };
+
+    DictionaryVisit dictionaryVisit;
+    QVector<DictionaryVisit> dictionaryHistory;
     QRect lookupBounds;
     quint64 lookupEpoch = 0;
     bool lookupPending = false;
     void dismissLookup(bool keepGesture = false);
     void dismissDictionary();
     void lookupSelection();
+    // With `first`, the sheet opens on that plugin's card in place of the definition.
+    void showDictionaryVisit(bool record = true, const kobalt::plugins::Card *first = nullptr);
     // My Words. Null with the JSON diagnostic backend, which has no database.
     std::unique_ptr<kobalt::SavedWords> savedWords;
     // Activity: the reading history behind Stats. The store reads on the
@@ -923,7 +946,7 @@ private:
     QString wordsBook() const;
     QString wordsSource() const;
     // Saves a lookup that found a definition and shows the sheet's save cell.
-    void recordLookup(const QString &query, const kobalt::DictionaryResult &result);
+    void updateLookupSavedState(bool record);
     void showWords();
     void showAllWords();
     void reloadWords();
@@ -941,6 +964,10 @@ private:
     void endPluginWait(const kobalt::plugins::Card &card, kobalt::ui::PanelTiming timing);
     // The plugin request that the sheet waits for before it opens; 0 when it waits for none.
     quint64 pluginWait = 0;
+    // The word that a waiting lookup opens the sheet with.
+    QString lookupText;
+    // Gives up a lookup that waits for a plugin, when the sheet moves to another word.
+    void endLookupWait();
     // Numbers plugin lookups, so that a card for an earlier one is dropped.
     quint64 pluginRequest = 0;
     // The switches this book's plugins loaded with.
@@ -1173,9 +1200,10 @@ private:
     bool closeGuardElapsed() const;
     // Full flashes clear the ghosting that partial page turns leave behind.
     // Turns since the last flash, for the Refresh the screen setting.
-    int pagesSinceFlash = 0;
+    RefreshCadence refreshCadence;
     kobalt::ScreenRefresh screenRefreshMode = kobalt::ScreenRefresh::Smart;
-    kobalt::ui::CaptionButton *refreshButton = nullptr;
+    kobalt::PageTurnRefreshStrength refreshStrength = kobalt::PageTurnRefreshStrength::Standard;
+    kobalt::ui::CaptionButton *refreshButton = nullptr, *refreshStrengthButton = nullptr;
     QPointer<kobalt::ui::ModalOverlay> refreshPopup, wordScopePopup;
     kobalt::ui::CaptionButton *sleepScreenButton = nullptr, *sessionTimeoutButton = nullptr;
     QPointer<kobalt::ui::ModalOverlay> sleepPopup;
@@ -1226,6 +1254,7 @@ private:
     static QString refreshExplanation(kobalt::ScreenRefresh mode);
     static QString refreshLabel(kobalt::ScreenRefresh mode);
     void showScreenRefresh();
+    void openPageTurnRefreshStrength();
     void openScreenRefresh();
     mutable kobalt::BookmarkLayoutKeyCache bookmarkLayout;
     // Declared after book, so it is destroyed before the session it borrows.
@@ -1309,6 +1338,7 @@ private:
     void recoverSleepSave();
     void clearPendingExit();
     void cancelExit();
+    bool closeCheckpointSaved = false;
     bool closeSaveRetried = false, closeWithoutSaving = false, releasingForUsb = false;
     quint64 closeRequest = 0;
     QElapsedTimer closeStage;

@@ -257,12 +257,14 @@ bool AssetBundle::available() const
     return verifyFiles();
 }
 
-bool AssetBundle::verify(const std::function<bool()> &current)
+bool AssetBundle::verify(const std::function<bool()> &current, const QString &releaseVersion)
 {
     QMutexLocker lock(&data->mutex);
     data->generation.store(nextGeneration++);
     data->verified.store(false);
     data->checked.clear();
+    if (!releaseVersion.isEmpty())
+        data->version = releaseVersion;
     const bool valid = verifyFiles(current) && (!current || current());
     data->verified.store(valid);
     return valid;
@@ -429,6 +431,7 @@ std::function<QByteArray()> AssetBundle::deferredManifestFontData(const QString 
 {
     // Retain an independent owner: the original bundle can be invalidated or
     // destroyed before the opening view first needs a fallback face.
+    QMutexLocker lock(&data->mutex);
     auto opening = std::make_shared<AssetBundle>(data->root, data->version);
     return [opening, name] { return opening->manifestFontData(name); };
 }
@@ -488,6 +491,11 @@ struct FontCopies::Data
 FontCopies::FontCopies() : data(new Data) { }
 
 FontCopies::~FontCopies() = default;
+
+QString FontCopies::directory() const
+{
+    return data->directory.path();
+}
 
 QString FontCopies::file(const QString &name, const QByteArray &bytes)
 {

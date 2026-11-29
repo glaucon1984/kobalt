@@ -1,15 +1,20 @@
 #include "start_screen.h"
+#include "app/about/about_page.h"
 #include "app/reader/settings/interface_style.h"
 #include "assets/font_catalog.h"
 #include "ui/style/fonts.h"
 #include "ui/style/private_text.h"
 #include "app/library/library_view.h"
 #include "library/library_store.h"
+#include "reading/appearance_settings.h"
+#include "reading/features.h"
 #include "canvas.h"
 #include "app/reader/views/opening.h"
 #include "ui/style/metrics.h"
 #include "ui/style/theme.h"
 #include "support/strings.h"
+#include "storage/reader_storage.h"
+#include "storage/record_writer.h"
 #include <QApplication>
 #include <QDialog>
 #include <QTimer>
@@ -18,11 +23,12 @@
 
 namespace kobalt::standalone {
 StartScreen::StartScreen(PresentationFactory presentation, library::Store &store,
-                         std::function<qreal()> textScale, QWidget *parent)
+                         std::function<qreal()> textScale, QWidget *parent, QString fixedBookFolder)
     : QStackedWidget(parent),
       presentation(std::move(presentation)),
       store(store),
-      textScale(std::move(textScale))
+      textScale(std::move(textScale)),
+      fixedBookFolder(std::move(fixedBookFolder))
 {
     setObjectName("androidStart");
     qApp->installEventFilter(this);
@@ -49,8 +55,9 @@ void StartScreen::buildLibrary()
     }
     // Views read sizes while they are built; see applyTextSize.
     builtTextScale = ui::textScale();
-    view = new library::LibraryView(store.index(),
-                                    [this](const QString &name) { return store.coverPath(name); });
+    view = new library::LibraryView(
+            store.index(), [this](const QString &name) { return store.coverPath(name); }, nullptr,
+            fixedBookFolder);
     // Complete the subtree before embedding it; proxy resize can disable new children.
     canvas->setContent(view);
     view->openBook = [this](const QString &key) { emit bookRequested(key); };
@@ -79,6 +86,9 @@ void StartScreen::buildLibrary()
     view->singleBooksAreCopies = singleBooksAreCopies;
     view->resourceFolderLabels = resourceFolderLabels;
     view->chooseResourceFolder = chooseResourceFolder;
+    view->exitApp = libraryExitAction;
+    view->checkForUpdate = updateCheck;
+    view->updatePreference = updatePreference;
     view->setKeyboardFactory(keyboard);
     view->setProperty("kobalt_icon_style", property("kobalt_icon_style"));
     view->setProperty("kobalt_palette", property("kobalt_palette"));
@@ -128,6 +138,55 @@ void StartScreen::setKeyboardFactory(KeyboardFactory factory)
     keyboard = std::move(factory);
     if (view)
         view->setKeyboardFactory(keyboard);
+}
+
+void StartScreen::setUpdates(CheckForUpdate check, UpdateChannelPreference preference)
+{
+    updateCheck = std::move(check);
+    updatePreference = std::move(preference);
+    if (view) {
+        view->checkForUpdate = updateCheck;
+        view->updatePreference = updatePreference;
+    }
+}
+
+void StartScreen::setUpdates(CheckForUpdate check)
+{
+    if (!preferenceWrites)
+        preferenceWrites =
+                std::make_unique<storage::RecordWriter>(storage::RecordWriter::Delivery::All);
+    setUpdates(std::move(check),
+               updatePreferencesFor(
+                       [this] { return library()->readerPreferences(); },
+                       [this](QString key, QJsonValue value) {
+                           auto preferences = library()->readerPreferences();
+                           preferences.insert(key, value);
+                           library()->setReaderPreferences(preferences);
+                           const QString path =
+                                   storage::Paths{ store.profileDirectory() }.preferences();
+                           preferenceWrites->post(
+                                   [path, key, value] {
+                                       return storage::updatePreferences(
+                                               path, {}, QJsonObject{ { key, value } });
+                                   },
+                                   [this](bool ok) {
+                                       if (!ok)
+                                           QMetaObject::invokeMethod(
+                                                   this,
+                                                   [this] {
+                                                       showLibraryError(QStringLiteral(
+                                                               "Could not save update settings."));
+                                                   },
+                                                   Qt::QueuedConnection);
+                                   });
+                       }));
+}
+
+void StartScreen::setLibraryExitAction(std::function<void()> action)
+{
+    libraryExitAction = std::move(action);
+    if (view)
+        view->exitApp = libraryExitAction;
 }
 
 library::LibraryView *StartScreen::library()
@@ -194,16 +253,26 @@ void StartScreen::applyLibraryTheme(const QJsonObject &preferences, const FontSo
     const auto style = reader::savedInterfaceStyle(preferences);
     QString mainFace, monoFace;
     const auto mono = preferences.value("ui_mono_font_face").toString();
-    if (!style.mainFace.isEmpty() || !mono.isEmpty()) {
+    QStringList wordsFamilies;
+    if (features::enabled(preferences, features::Words)) {
+        wordsFamilies = { preferences.value("default_font_face").toString(),
+                          preferences.value("dictionary_font_face").toString() };
+        wordsFamilies.removeAll(QString());
+        wordsFamilies.removeAll(QString::fromLatin1(defaultFontFace));
+    }
+    if (!style.mainFace.isEmpty() || !mono.isEmpty() || !wordsFamilies.isEmpty()) {
         for (const auto &font : discoverReadingFonts(sources)) {
-            // A family too large to stay in memory is not an interface font.
-            if ((font.family != style.mainFace && font.family != mono) || !fitsInterfaceFont(font))
+            // Only interface families are kept in memory. My Words uses the
+            // reading and dictionary faces, including their emphasis styles.
+            const bool interface = (font.family == style.mainFace || font.family == mono)
+                    && fitsInterfaceFont(font);
+            if (!interface && !wordsFamilies.contains(font.family))
                 continue;
             for (const auto &file : font.files)
                 ui::registerPrivateInterfaceFont(file, font.family);
-            if (font.family == style.mainFace)
+            if (interface && font.family == style.mainFace)
                 mainFace = font.family;
-            if (font.family == mono)
+            if (interface && font.family == mono)
                 monoFace = font.family;
         }
     }
@@ -243,6 +312,7 @@ void StartScreen::setLibraryScale(QSize pixels, qreal factor, bool nativePixels,
 {
     hostScaled = true;
     scale = { pixels, factor, rasterScale, nativePixels, topInset };
+    fitOpening();
     if (!view)
         return;
     view->setGeometry(0, topInset, pixels.width(), pixels.height() - topInset);
@@ -252,12 +322,29 @@ void StartScreen::setLibraryScale(QSize pixels, qreal factor, bool nativePixels,
     canvas->setSceneRect(QRectF(QPointF(), pixels));
 }
 
+// The opening screen uses the same device pixels and scale as the Library.
+// Without a host scale it fills the screen's own pixels, as on Android.
+void StartScreen::fitOpening()
+{
+    if (!openingSurface)
+        return;
+    if (!hostScaled) {
+        openingSurface->fitContent();
+        return;
+    }
+    if (openingSurface->content)
+        openingSurface->content->resize(scale.pixels);
+    openingSurface->setNativePixels(scale.nativePixels);
+    openingSurface->setRasterScale(scale.rasterScale);
+    openingSurface->setTransform(QTransform::fromScale(scale.scale, scale.scale));
+    openingSurface->setSceneRect(QRectF(QPointF(), scale.pixels));
+}
+
 void StartScreen::resizeEvent(QResizeEvent *event)
 {
     QStackedWidget::resizeEvent(event);
     fitLibrary();
-    if (openingSurface)
-        openingSurface->fitContent();
+    fitOpening();
 }
 
 bool StartScreen::eventFilter(QObject *object, QEvent *event)
@@ -305,10 +392,10 @@ void StartScreen::showOpening(const QString &bookKey, bool showCover)
     connect(opening->window(), &QDialog::rejected, this, &StartScreen::exitRequested);
     body->addWidget(opening->window());
     openingSurface->setContent(content);
-    openingSurface->viewportResized = [this] { openingSurface->fitContent(); };
+    openingSurface->viewportResized = [this] { fitOpening(); };
     addWidget(openingSurface);
     setCurrentWidget(openingSurface);
-    openingSurface->fitContent();
+    fitOpening();
 }
 
 void StartScreen::releaseOpening()

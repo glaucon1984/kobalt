@@ -1,4 +1,5 @@
 #include "check.h"
+#include "epub_fixture.h"
 #include "book_fixtures.h"
 #include "engine_fixtures.h"
 #include "reader_inputs.h"
@@ -64,6 +65,8 @@ struct ReaderLocationProbe
         return true;
     }
 
+    static ReaderSource &source(EngineDocument &model) { return *model.source_; }
+
     // How many positions have their place in the text of a spine item.
     static int textPlaces(const EngineDocument &model)
     {
@@ -111,7 +114,7 @@ struct ReaderLocationProbe
 
     static bool fragmentsPending(const EngineDocument &model, const QString &path)
     {
-        return model.source_->pendingTocFragments.contains(path);
+        return model.source_->boundaries.pendingTocFragments.contains(path);
     }
 
     static std::unique_ptr<ReaderSession> chapterActionSession(
@@ -263,6 +266,41 @@ struct Page
     }
 };
 
+void batchedTextFractions()
+{
+    const QByteArray xhtml =
+            "<html><head><title>skip</title></head><body><p>one <i>two</i> three&#x1f680; "
+            "<rt>ignore</rt>four</p><p> five&#x3000;six</p></body></html>";
+    // There are 34 source characters. The ruby annotation contributes to the
+    // character fraction, but not to the logical word count.
+    const QVector<PageEstimatePosition> paths{
+        { "/body/p[2]/text().6" },  { "/body/p/text()[2].7", true }, { "/body/p/i" },
+        { "/body/p/text()[2].7" },  { "/body/p/text()[3].999" },     { "/body/p[2]/text().3" },
+        { "/body/p[2]/text().6" },  { "/body/p/i/missing" },         { "/body/p[2]/text()[9]" },
+        { "/body/missing/text()" },
+    };
+    const int characters[] = { 30, 13, 3, 14, 25, 28, 30, 3, 25, 0 };
+    const int words[] = { 5, 3, 1, 3, 4, 5, 5, 1, 4, 0 };
+    const auto fractions = pageEstimateTextFractions(xhtml, paths);
+    require(fractions.size() == paths.size(), "A duplicate or missing path lost its result");
+    for (int i = 0; i < paths.size(); ++i)
+        require(fractions[i].fraction == characters[i] / 34.0
+                        && fractions[i].wordsBefore == words[i],
+                qPrintable("Wrong source fraction or word prefix for " + paths[i].path));
+
+    const auto empty = pageEstimateTextFractions("<html><body> </body></html>", paths);
+    const auto longText =
+            "<html><body><p>one</p><p>" + QByteArray(50000, 'a') + "</p></body></html>";
+    int checks = 0;
+    const auto stopped = pageEstimateTextFractions(longText, paths, [&] { return ++checks < 2; });
+    require(checks >= 2 && stopped.size() == paths.size() && empty.size() == paths.size(),
+            "Batch cancellation missed a long text node");
+    for (int i = 0; i < paths.size(); ++i)
+        require(stopped[i].fraction < 0 && stopped[i].wordsBefore < 0 && empty[i].fraction < 0
+                        && empty[i].wordsBefore < 0,
+                "A cancelled or empty chapter published a partial fraction");
+}
+
 void blocks()
 {
     const QByteArray xhtml =
@@ -311,6 +349,12 @@ void blocks()
     // outside the basic multilingual plane.
     const auto passage = QStringLiteral("<html><body><p>😀😀 go west</p></body></html>").toUtf8();
     qint64 words = -1;
+    require(pageEstimateTextFraction("<html><body><p> </p></body></html>", "/body/p", false, &words)
+                            == -1
+                    && words == -1,
+            "A chapter with only whitespace has no text fraction");
+    require(pageEstimateTextFraction(passage, "/body/p", false, &words) == 0 && words == 0,
+            "The first paragraph must start at zero words and zero fraction");
     const auto halfway = pageEstimateTextFraction(passage, "/body/p/text().5", false, &words);
     require(qAbs(halfway - 0.5) < 0.000001 && words == 1,
             "Supplementary characters changed the estimated place or word count at a source anchor");
@@ -1003,16 +1047,8 @@ test::BookFiles observedBook()
 void openResources(EngineDocument &model, const test::BookFiles &files, const QJsonObject &settings,
                    QSize viewport = { 600, 800 })
 {
-    QMap<QString, qint64> sizes;
-    for (auto it = files.cbegin(); it != files.cend(); ++it)
-        sizes[it.key()] = it.value().size();
-    auto source = std::make_shared<ResourceCache>(
-            files.keys(),
-            [files](const QString &name, const ResourceCache::Sink &sink, QString *) {
-                const auto bytes = files.value(name);
-                return sink(bytes.constData(), bytes.size());
-            },
-            std::make_shared<std::atomic_bool>(false));
+    const auto sizes = kobalt::test::resourceSizes(files);
+    auto source = kobalt::test::memoryResources(files);
     QString error;
     require(model.openResources(source, sizes, viewport, settings, &error), qPrintable(error));
 }
@@ -2045,9 +2081,7 @@ void fullDocumentKeepsPublisherFonts()
 {
     const auto files =
             publisherFontBook(test::readerAssets().fontData("InstrumentSerif-Regular.ttf"));
-    QMap<QString, qint64> sizes;
-    for (auto it = files.cbegin(); it != files.cend(); ++it)
-        sizes[it.key()] = it.value().size();
+    const auto sizes = kobalt::test::resourceSizes(files);
     auto reads = std::make_shared<std::atomic_int>(0);
     auto resources = std::make_shared<ResourceCache>(
             files.keys(),
@@ -2076,20 +2110,60 @@ void interruptedChapterPlace()
 {
     EngineDocument model(test::readerFonts());
     openResources(model, pagesBook(), { { "font_pixels", 28 }, { "line_spacing_version", 1 } });
-    const auto target = model.pageStart(10);
-    require(model.spineItemOf(target) == 1, "The target must be in the long chapter");
+    const auto target = model.pageStart(10), later = model.pageStart(11);
+    const auto retry = model.pageStart(12), last = model.pageStart(13);
+    require(model.spineItemOf(target) == 1 && model.spineItemOf(later) == 1 && target != later,
+            "The target must be in the long chapter");
     model.setChapterSlices(6);
     QString error;
     require(model.showSpineItems(0, 0, &error), qPrintable(error));
-    model.setChapters({ { "Later", target } }, {});
+    model.setChapters({ { "Later", target }, { "Next page", later }, { "Duplicate", target } }, {});
     int checks = 0;
-    require(Probe::measurePlace(model, [&] { return ++checks <= 4; }) && checks > 4,
+    require(Probe::measurePlace(model, [&] { return ++checks != 5; }) && checks > 4,
             "Chapter-place measurement did not stop during its read or parse");
     require(Probe::measuredPlaces(model) == 0 && Probe::textPlaces(model) == 0,
             "An interrupted chapter place was kept or skipped");
-    require(!Probe::measurePlace(model, {}) && Probe::measuredPlaces(model) == 1
-                    && Probe::textPlaces(model) == 1,
-            "The interrupted chapter place was not retried");
+    require(!Probe::measurePlace(model, {}) && Probe::measuredPlaces(model) == 3
+                    && Probe::textPlaces(model) == 2,
+            "A single idle step must retry both distinct chapter places in the same file");
+
+    auto &source = Probe::source(model);
+    const auto cachedWords = source.textWordPrefixes.value(later, -1);
+    require(cachedWords >= 0, "The first batch must keep its word prefixes");
+    source.pageEstimate.chapterPlaces = 0;
+    source.textFractions.remove(target);
+    source.textWordPrefixes.remove(target);
+    const QString start = QStringLiteral("/body/DocFragment[2].0");
+    model.setChapters({ { "Start", start },
+                        { "Missing", target },
+                        { "Retry", retry },
+                        { "Cached", later },
+                        { "Last", last } },
+                      {});
+    QTemporaryDir empty;
+    require(empty.isValid(), "Cannot create an empty source for a failed chapter read");
+    const auto original = source.container;
+    source.container = LVOpenDirectory(lString8(empty.path().toUtf8().constData()));
+    require(!source.container.isNull() && Probe::measurePlace(model, {})
+                    && Probe::measuredPlaces(model) == 2
+                    && source.textFractions.value(start, -1) == 0
+                    && source.textWordPrefixes.value(start, -1) == 0
+                    && source.textFractions.value(target, 0) < 0
+                    && !source.textFractions.contains(retry)
+                    && !source.textFractions.contains(last),
+            "A failed read must leave later positions in the same file available for retry");
+    source.container = original;
+    while (source.textFractions.size() < 4096) {
+        const auto old = QString::number(source.textFractions.size());
+        source.textFractions.insert(old, 0);
+        source.textWordPrefixes.insert(old, 0);
+    }
+    require(!Probe::measurePlace(model, {}) && source.textWordPrefixes.value(retry, -1) >= 0
+                    && source.textWordPrefixes.value(last, -1) >= 0
+                    && source.textWordPrefixes.value(later, -1) == cachedWords
+                    && source.textFractions.contains(later)
+                    && !source.textFractions.contains(QStringLiteral("42")),
+            "Retry and eviction must keep the recovered and previously cached word prefixes");
 }
 
 // The layout at the open gives its pages, also of a spine item without text
@@ -2738,7 +2812,8 @@ void documentCacheInSteps(const QByteArray &bytes)
 }
 
 // Abandonment can happen after a cached document opened, at its word count.
-// Its destructor must leave that unfinished cache dirty, not save the reflow.
+// Its destructor must not save the unfinished reflow, and the cache file that
+// it opened stays as it was.
 void abandonedOpenedDocument(const QByteArray &bytes)
 {
     QTemporaryDir root;
@@ -2753,6 +2828,17 @@ void abandonedOpenedDocument(const QByteArray &bytes)
         require(writer.open(bytes, { 600, 800 }, settings, &error) && writer.saveDocumentCache(),
                 "Cannot seed the abandoned-build cache");
     }
+    const auto cacheFiles = [&directory] {
+        QMap<QString, QByteArray> files;
+        for (const auto &name : QDir(directory).entryList({ "*.cr3" }, QDir::Files)) {
+            QFile file(directory + "/" + name);
+            require(file.open(QIODevice::ReadOnly), "Cannot read the abandoned-build cache");
+            files[name] = QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+        }
+        return files;
+    };
+    const auto seeded = cacheFiles();
+    require(seeded.size() == 1, "The abandoned-build cache was not written");
     EngineDocument model(test::readerFonts());
     model.setDocumentCache(directory, fingerprint, policy, 1024 * 1024);
     auto changed = settings;
@@ -2779,10 +2865,11 @@ void abandonedOpenedDocument(const QByteArray &bytes)
     Probe::abandonFullBuild(model);
     setDiagnosticObserver({});
     pauseDiagnostics(true);
+    require(cacheFiles() == seeded, "An abandoned opened build changed the cache that it opened");
     EngineDocument restored(test::readerFonts());
     restored.setDocumentCache(directory, fingerprint, policy, 1024 * 1024);
     require(restored.open(bytes, { 600, 800 }, settings, &error), qPrintable(error));
-    require(!restored.openedFromCache(), "An abandoned opened build saved a reusable cache");
+    require(restored.openedFromCache(), "An abandoned opened build lost the cache that it opened");
 }
 
 // Dark mode, the outline weight and the text colors move no text to another
@@ -3569,9 +3656,7 @@ static void lazyChapterFragments()
             "<itemref idref='third.xhtml'/>");
     files["book.opf"].replace("id=\"nav.xhtml\"", "id=\"nav.xhtml\" properties=\"nav\"");
     files["third.xhtml"].replace(" xmlns:epub=\"http://www.idpf.org/2007/ops\"", "");
-    QMap<QString, qint64> sizes;
-    for (auto it = files.cbegin(); it != files.cend(); ++it)
-        sizes[it.key()] = it.value().size();
+    const auto sizes = kobalt::test::resourceSizes(files);
     std::atomic_bool unavailable{ false };
     auto resources = std::make_shared<ResourceCache>(
             files.keys(),
@@ -3649,6 +3734,9 @@ static void lazyChapterFragments()
                     && model.chapterBoundaryPosition(links, 1) == after
                     && model.chapterBoundaryPosition(links, 3) == body,
             "Deferring TOC fragments changed duplicate IDs or anchors before malformed XML");
+    require(model.setChapterMode(true, {}, {}) && Probe::fragmentsPending(model, "second.xhtml")
+                    && !Probe::fragmentsPending(model, "first.xhtml"),
+            "Chapter mode lost the resolved or pending TOC fragments");
     require(model.chapterBoundaryPosition(links, 2) == "/body/DocFragment[2]/body[1]/p[1]"
                     && !Probe::fragmentsPending(model, "second.xhtml"),
             "Requesting a chapter did not resolve its exact source fragment");
@@ -3659,9 +3747,27 @@ static void lazyChapterFragments()
             "Retrying a temporary read failure did not restore the saved range");
 }
 
+static void spineSubscripts()
+{
+    const auto check = [](const QString &path, int item, bool atStart) {
+        bool start = !atStart;
+        require(spineItemIndex(path, &start) == item && start == atStart,
+                "Spine subscript or fragment start changed");
+    };
+    check(QStringLiteral("/body"), -1, false);
+    check(QStringLiteral("/body/DocFragment"), 0, true);
+    check(QStringLiteral("/body[1]/DocFragment[0024].0"), 23, true);
+    check(QStringLiteral("/DocFragment[3]/body/DocFragment[7]"), 2, false);
+    check(QStringLiteral("/DocFragment[0]"), 0, true);
+    check(QStringLiteral("/DocFragment[2147483648].0"), 0, true);
+    check(QStringLiteral("/DocFragment[+2]"), 0, false);
+    check(QStringLiteral("/DocFragment[2"), 0, false);
+}
+
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
+    spineSubscripts();
     layoutProgressForward();
 #if __has_include(<koblaze.h>)
     if (argc > 2 && QByteArray(argv[1]) == "--chapter") {
@@ -3734,6 +3840,7 @@ int main(int argc, char **argv)
     reopenAfterWholeBookPreparation();
     nestedSliceHonorsCancellation();
     blocks();
+    batchedTextFractions();
     QFile file(QStringLiteral(KOBALT_TEST_FIXTURES) + "/trevelyans-type-tester.kepub.epub");
     require(file.open(QIODevice::ReadOnly), "Cannot read the book fixture");
     const auto bytes = file.readAll();

@@ -3,7 +3,7 @@
 The Mac app uses the same reader controls and renderer as the mobile app.
 
 - The title bar is blank and keeps the standard window controls.
-  - The app opens in the [library](library.md#library). Open an unprotected EPUB from there, File → Open EPUB, Command-O, Finder's Open With, or by dropping one EPUB onto the window. Each opened book joins the library. File → Add Library Folder scans a folder.
+  - The app opens in the [library](library.md#library). Open an unprotected EPUB from there, File → Open EPUB, Command-O, Finder's Open With, or by dropping one EPUB onto the window. Each opened book joins the library. File → Add Library Folder scans a folder. File → Reset Kobalt Profile asks for confirmation, closes the reader, deletes the desktop profile, and restarts Kobalt with an empty library. Books and folders outside the profile are kept.
   - Removing a book from the library never deletes the file. Opening another book saves and closes the current book. The reader's Exit Kobalt button returns to the library.
 
 - The app starts with the six-inch e-reader preview at 300 DPI. The toolbar shows the Kobalt icon on the left, the screen and rendering-resolution pickers in the center and the application version on the right. The picker selects Fill window, 6-inch e-reader, 7-inch e-reader with buttons or 5.8-inch smartphone.
@@ -17,23 +17,25 @@ The Mac app uses the same reader controls and renderer as the mobile app.
   - Book pages remain images at the layout resolution and are smoothly scaled when Native needs more pixels. Switching screens reflows the current book without reopening it.
 - Device previews always show a simulated status bar with a fixed 09:00 clock and full battery. Fill window hides the simulated status bar and leaves Battery slots empty; the time remains available in the header and footer. Lookup is available in Fill window and hidden in device previews.
 - In device previews, tap within the middle third of both the screen width and height to open or close the reading menu. While a Text or Layout panel is open, a tap anywhere on the visible page closes it. These presets simulate layout and text density, not the colour filter or e-ink refresh.
-- Left and Right, or Page Up and Page Down, turn pages while reading.
+- Left and Right, or Page Up and Page Down, turn pages while reading. Enable Settings > Display > Page turn animations for a software sweep in any preview. It is off by default.
   - Reader controls remain available through the page's touch-style controls. Mouse and trackpad clicks use the same controls: click the center of the page to show the reading menu, or the left and right sides to turn pages.
   - Closing the window saves the reading state and waits for the engine to finish.
-- The six-inch and seven-inch previews also have Sleep and Power off.
-  - Sleep calls the same reader steps as the Kobo power button: the reader prepares for sleep, hands the screen to the sleep view and is reported as suspended. An Asleep screen then covers the preview and ignores taps.
-  - Wake returns to the page through the same wake steps. Power off closes the book through the same save the Kobo host requests before power-off, shows a Powered off screen and returns to the Library on Power on.
-  - The phone preview and Fill window have neither, because Android and the Mac have no device sleep. These controls exercise the reader lifecycle only. Nickel’s own sleep screen, USB and battery events are not simulated.
+- The toolbar has a power button in every preview, including Fill window. Click it to sleep or wake. Hold it to shut down. View also has separate Sleep and Shut Down actions. Both work from the Library and from an open book.
+  - Sleep shows the selected sleep design. From the Library, it uses the last eligible opened book. A book marked unread is excluded. Wake returns to the Library or the current page.
+  - Turn on View > Lock preview on wake to try a locked screen. Wake shows the lock screen. Press the power button again to unlock the preview.
+  - Power off uses the power-off design and closes the book. Power on returns to the Library. The stock design uses the desktop preview’s own sleep or power-off message.
 
 - View > Device and View > Rendering Resolution offer the same choices as the toolbar.
   - Their checkmarks follow the toolbar selections. View > Show Toolbar hides or restores the preview toolbar; Option-Command-T does the same. The toolbar context menu uses the same Show Toolbar action, so a hidden toolbar can always be restored from View.
   - Hiding or showing it fits the reading area again. Fill window reflows to the available space; device frames keep their fixed layout and page count.
+- The display simulation picker offers No Simulation, Fake Kaleido and Fake Carta 1300. Fake Carta 1300 shows the reader in grayscale. Direct updates during a selection drag keep the changed area black and white until the drag ends and the area is redrawn. Ordinary page turns and reader controls hold the old frame, then switch to the new one in a single step. Reader controls use a shorter delay than page turns. A cleanup holds the old frame, inverts it, briefly flashes the paper colour, then draws the new frame. Strong refresh inverts only the changed area on eligible turns. The Kaleido and Carta previews use different approximate timings. With Page turn animations on, eligible turns use the Kobo band sweep. The reader keeps the latest tap or page turn input during the sweep and handles it when the sweep finishes. The app starts with No Simulation.
 
 - Settings, bookmarks, reading positions and cached layouts stay under `~/Library/Application Support/Kobalt/Kobalt/config/`.
   - A build from a Git worktree uses its own profile; see [Building](../building.md#mac). Logs go to the adjacent `diagnostics/` folder. Add personal reading fonts to the adjacent `fonts/` folder and reopen the book.
   - Bundled fonts come from the app, so the reader does not depend on macOS font fallback.
 
 - The gear in the toolbar opens Settings.
+- About in Settings and in the Library shows Manage updates. The desktop app has no update source yet: Check for updates now always reports the latest version, and an automatic check never offers an update. The update channel and the automatic-check choice are saved like on Kobo and Android.
   - Its tabs show an icon above a label, as the bottom tabs do. Defaults appears immediately below Controls, and new-book inheritance and Restore appearance defaults belong there. Fonts follows Defaults and selects generic-family fallbacks.
   - Books uses a stack-of-books icon and contains book-content options. The tab rail is as wide as its widest visible label, so it narrows where Lookup is not shown.
   - Its rows have two extra pixels above and below at 300 PPI and fit the available height. Unsupported hardware options remain visible and explain why they are disabled.

@@ -107,7 +107,8 @@ public:
 
     QString resourceError() const override;
     QJsonObject resourceStats() const override;
-    bool openPreview(Engine &source, QSize size, QString *error) override;
+    bool openPreview(Engine &source, QSize size, QString *error,
+                     const appearance::Patch &fontEdit = {}) override;
     bool go(int page) override;
     // The page that `delta` page turns from `from` reach. When hiding is enabled,
     // skip other non-linear sections. Returns `from` at either end.
@@ -205,7 +206,7 @@ public:
     QStringList spineLocationNames() const;
     bool validMainTextRange(const QString &first, const QString &after,
                             bool *deferred = nullptr) const override;
-    QPair<QString, QString> mainTextHints() const override;
+    QPair<QString, QString> mainTextHints(bool forFrame = false) const override;
     QString chapterBoundaryPosition(const QVector<ChapterLink> &links, int index,
                                     bool *deferred = nullptr) const override;
     QString afterChapter(const QVector<ChapterLink> &links, int index,
@@ -230,6 +231,8 @@ public:
     QVector<int> wholeBookPages(const QStringList &positions,
                                 const std::function<bool()> &current = {},
                                 bool rangeEndpoints = false) const override;
+    QVector<int> countedSpineBoundaryPages(const QString &first,
+                                           const QString &after) const override;
     int wholeBookPageCount() const override;
     QVector<ChapterLink> wholeBookChapters() const override;
     void prepareWholeBookText(const QString &first, const QString &after,
@@ -264,7 +267,16 @@ public:
     // alone is laid out in slices of about `pages` pages of text, so that no
     // layout is longer than that. Each slice starts on a new page. Zero lays
     // out a spine item as a whole. Takes effect when a spine item is shown.
-    void setChapterSlices(int pages) { slicePages_ = qMax(0, pages); }
+    void setChapterSlices(int pages)
+    {
+        pages = qMax(0, pages);
+        if (pages != slicePages_) {
+            slicePages_ = pages;
+            sliceExtra_ = 0;
+            for (auto &slice : sliceHistory_)
+                slice.extra = 0;
+        }
+    }
 
     // With the koblaze fork only. `interrupt` is asked after each block of
     // text while applyAppearance() lays out the book. When it returns true,
@@ -350,10 +362,10 @@ public:
     QString position() const override;
     QString title() const override;
     QString author() const override;
-    // Decodes the host cover first, then the publication cover, within the
+    // Decodes the embedded or host cover in the requested order, within the
     // requested size and 4 million pixels. Empty means neither is usable.
     QImage coverImage(QSize maximumSize, const QString &preferredPath = {},
-                      QString *usedPath = nullptr) const override;
+                      QString *usedPath = nullptr, bool preferEmbedded = false) const override;
     QVector<ChapterLink> landmarks() const override;
     QString printedPageLabel(const QString &position, bool exclusiveEnd = false,
                              bool *deferred = nullptr) override;
@@ -364,6 +376,7 @@ public:
     QVector<ChapterLink> chapterGraph() const override;
     ChapterSelection chapterSelection(const QVector<ChapterLink> &links) const override;
     ChapterProgress chapterProgress() const override;
+    ChapterProgress chapterPageCount(const std::function<bool()> &current = {}) const override;
     // The title of the chapter that contains `position`, chosen like the
     // header's chapter. Empty when the book has no usable contents.
     QString chapterTitle(const QString &position) const override;
@@ -380,6 +393,12 @@ private:
     ChapterSelection chapterAround(const QVector<ChapterLink> &links,
                                    const QString &position) const;
     int chapterEndPage(const ChapterLink &next) const;
+    ChapterSelection chapterSelectionAt(const QVector<ChapterLink> &links, const QString &position,
+                                        int page) const;
+    ChapterProgress chapterProgressAt(const QString &position, int page) const;
+    struct OffPageLink;
+    LinkDetails inspectLink(const QString &source, bool preview,
+                            const std::function<bool()> &current, OffPageLink *offPage);
     void markKoboLinkDecorations();
     enum class PageNoteLayout { Chapters, WholeBook, Interrupted };
     PageNoteLayout pageNoteLayout();
@@ -475,10 +494,17 @@ private:
     bool sliceLookAheadHidden_ = false;
     // The characters that are laid out from the start of the slice.
     int sliceReach() const;
+
     // The starts of the slices that the reader passed going forward, so
     // that going backward shows the same pages.
-    // Each entry is the start of a slice and its forced end, or 0.
-    QVector<QPair<int, int>> sliceHistory_;
+    // Keep the successful lookahead so returning to the same slice does
+    // not repeat the shorter layouts that failed to find a break.
+    struct SliceStart
+    {
+        int first = 0, forcedEnd = 0, extra = 0;
+    };
+
+    QVector<SliceStart> sliceHistory_;
 
     // True on the extra pages after the end of the slice. They are the
     // first pages of the next slice.
@@ -670,22 +696,26 @@ private:
     // Continues from a saved page estimate when the book opens.
     void restorePageEstimate(const QJsonValue &saved);
     // Lays out the slice that starts at `first` characters.
-    bool layoutSlice(int first, int forcedEnd = 0);
+    bool layoutSlice(int first, int forcedEnd = 0, int extra = 0);
     // Lays out the slice that holds `position` when it is another one.
     bool showSliceOf(const QString &position);
     // Lays out the slice that holds the character `before` of the spine item,
     // after the slices before it, as reading forward does.
     bool showSliceAt(int before);
-    // The part of the text of `item` before `position`, from its XHTML.
-    // Measures where the next few chapters start in the text of their spine
-    // items. A frame asks for the book page of every chapter once the book
-    // is measured, and reads one XHTML file for each. Idle time does that
-    // ahead of the frame. True while chapters are left.
+    // Measure at most one spine item per idle step. True while chapters remain.
     bool measureChapterPlaces(const std::function<bool()> &current) const;
     double textFraction(int item, const QString &position, bool previous = false,
                         const std::function<bool()> &current = {}) const;
+    // Cache the off-window positions that share this file. Return the next
+    // index, or first when cancelled. Skip entries with exact page numbers.
+    int cacheChapterTextFractions(int item, int first, int count,
+                                  const std::function<const QString &(int)> &positionAt,
+                                  const std::function<bool()> &current,
+                                  const QVector<int> &exact = {}) const;
+    QByteArray textFractionXhtml(int item, const std::function<bool()> &current) const;
     double readTextFraction(int item, const QString &position, bool previous = false,
-                            const std::function<bool()> &current = {}) const;
+                            const std::function<bool()> &current = {},
+                            qint64 *wordsBefore = nullptr) const;
     // The page in its chapter and the pages of the chapter from the
     // estimate of the pages, when only a part of the book has a layout.
     void estimateChapterPages(const QVector<ChapterLink> &links, ChapterSelection &result) const;
@@ -742,6 +772,8 @@ private:
         std::shared_ptr<ChapterPositions> positions;
         // Indexes into `links`, in source order. Equal positions keep list order.
         QVector<int> order;
+        // A sole contents entry in each spine item, or -1 for ambiguous items.
+        QVector<int> spineChapters;
         // CREngine places an element position with a child offset before every
         // position inside that element, and an earlier child can also compare
         // before it. Such a list has no consistent order, so it is scanned.
@@ -783,6 +815,7 @@ private:
     bool inpageFootnotes_ = false;
     bool normalizePageMargins_ = true, reduceChapterSpacing_ = true;
     bool normalizeTextColors_ = false;
+    bool normalizeLightWeights_ = false;
     QString verticalSpacing_ = "off", verticalSpacingScope_ = "all";
     int wordSpacing_ = 100;
     int justificationTracking_ = 0;
@@ -813,10 +846,12 @@ private:
     mutable QJsonObject estimateKeyInput_;
     mutable QString estimateKeyValue_;
 
+    // `widened` is the number of spine items that earlier tries added to a
+    // window without pages.
     bool openSource(std::shared_ptr<ReaderSource> source, QSize size, const QJsonObject &saved,
                     QString *error, OpeningProgress progress = {}, OpeningResult *result = nullptr,
                     std::function<void()> coverReady = {}, QSet<QString> skippedFonts = {},
-                    std::function<void()> cacheReady = {});
+                    std::function<void()> cacheReady = {}, int widened = 0);
     void trim();
     void applyPublisherFontFallbacks();
     void applyStyleSheet();

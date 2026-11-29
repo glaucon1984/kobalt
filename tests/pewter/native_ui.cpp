@@ -1,7 +1,13 @@
 #include "nickel.h"
+#include "app/about/about_page.h"
+#include <QCheckBox>
+#include <QPushButton>
 #include "platforms/kobo/common/native_light.h"
 #include "platforms/kobo/common/native_ui.h"
-#include "platform/api/kobo_refresh.h"
+#include "platforms/kobo/common/reader_host_services.h"
+#include "platform/api/display_refresh.h"
+#include "platform/api/reader_refresh.h"
+#include "platforms/kobo/display/page_animation.h"
 #include "platforms/kobo/display/sleep_refresh.h"
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 #  include "platforms/kobo/nickel-qt5/refresh.h"
@@ -10,6 +16,7 @@
 #endif
 #include <QApplication>
 #include <QBackingStore>
+#include <QDialog>
 #include <QWidget>
 #include <cstdio>
 #include <cstring>
@@ -141,10 +148,10 @@ bool lookupDuringFlush = true;
 #endif
 
 template <typename Flags>
-void captureSleepFlush(QBackingStore *, const QRegion &region, QWindow *, const QPoint &,
-                       const Flags &flags)
+void captureSingleFlush(QBackingStore *, const QRegion &region, QWindow *, const QPoint &,
+                        const Flags &flags)
 {
-    require(flags.size() == 1, "Power screen must have one native update policy");
+    require(flags.size() == 1, "Expected one native update policy");
     submitted = region;
     submittedFlags = flags.first().second;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -165,9 +172,9 @@ void checkSleepRefresh()
     QBackingStore native(home.windowHandle()), other(unrelated.windowHandle());
     native.resize(home.size());
     other.resize(unrelated.size());
-    nativeFlush = captureSleepFlush<FlushFlags>;
+    nativeFlush = captureSingleFlush<FlushFlags>;
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    nativeFlush32 = captureSleepFlush<FlushFlags32>;
+    nativeFlush32 = captureSingleFlush<FlushFlags32>;
     const int firstAttribute = 128;
     const int abis = 2;
 #else
@@ -244,12 +251,201 @@ void checkSleepRefresh()
 #endif
     nativeFlush = nullptr;
 }
+
+// The same reading and cleanup requests reach both MTK adapters with their native flags.
+void checkReaderRefresh()
+{
+    QWidget stock;
+    stock.resize(300, 400);
+    stock.show();
+    QDialog reader;
+    reader.setModal(true);
+    reader.resize(stock.size());
+    reader.setProperty("reader_refresh_backend", "hwtcon");
+    QWidget page(&reader);
+    page.setGeometry(reader.rect());
+    reader.show();
+    QApplication::processEvents();
+    QBackingStore store(reader.windowHandle()), stockStore(stock.windowHandle());
+    store.resize(reader.size());
+    stockStore.resize(stock.size());
+    setReaderRefreshWindow(&reader);
+    kobalt::nextAnimationIoctl = [](int, unsigned long, void *) { return 0; };
+    nativeFlush = captureSingleFlush<FlushFlags>;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    const quint64 full = quint64(1) << 3, partial = quint64(1) << 2;
+    const quint64 image = quint64(1) << 37, text = quint64(1) << 38;
+    const quint64 darkFlag = quint64(1) << 36, screenFlush = 1;
+#else
+    const auto bit = [](Qt::WidgetAttribute attribute) {
+        return quint64(1) << (attribute - Qt::WA_KoboEpdFlagsStart);
+    };
+    const auto full = bit(Qt::WA_KoboEpdUpdateModeFull);
+    const auto partial = bit(Qt::WA_KoboEpdUpdateModePartial);
+    const auto image = bit(Qt::WA_KoboEpdWfModeAutoImage);
+    const auto text = bit(Qt::WA_KoboEpdWfModeAutoText);
+    const auto darkFlag = bit(Qt::WA_KoboEpdFlagDarkMode);
+    const auto screenFlush = bit(Qt::WA_KoboEpdScreenFlush);
+#endif
+    const QRect damage(10, 20, 50, 60);
+    for (bool dark : { false, true }) {
+        reader.setProperty("reader_dark", dark);
+        const auto theme = dark ? darkFlag : 0;
+        const auto ordinary = text | full | theme;
+        const auto cleanup = image | full | theme;
+        auto send = [&](QBackingStore &backing, quint64 flags) {
+            submitted = {};
+            submittedFlags = 0;
+            flushReader(&backing, damage, backing.window(), {}, { { damage, flags } });
+        };
+        if (dark) {
+            send(store, ordinary);
+            require(submitted == QRegion(reader.rect()) && submittedFlags == cleanup,
+                    "Entering dark mode did not clean the entire reader");
+        }
+        requestReadingRefresh(&page,
+                              { RefreshIntent::ReadingText, {}, PageTurnRefresh::Standard, 0 });
+        send(store, ordinary);
+        require(submitted == QRegion(damage) && submittedFlags == (text | partial | theme),
+                "Ordinary text turn changed its damage or partial reading waveform");
+
+        requestReadingRefresh(&page,
+                              { RefreshIntent::ReadingText, {}, PageTurnRefresh::Strong, 1 });
+        send(store, ordinary);
+        require(submitted == QRegion(reader.rect()) && submittedFlags == (ordinary | screenFlush),
+                "Strong text turn did not use full mode and the reading waveform over the screen");
+
+        const PageRefreshContent illustration{ QRegion(damage), QRegion(damage), false };
+        requestReadingRefresh(
+                &page, { RefreshIntent::ReadingPage, illustration, PageTurnRefresh::Standard, 0 });
+        send(store, ordinary);
+        require(submitted == QRegion(reader.rect()) && submittedFlags == (ordinary | screenFlush),
+                "Illustrated turn changed its full-mode reading waveform");
+
+        requestScreenCleanup(&reader);
+        send(stockStore, partial);
+        require(submitted == QRegion(damage) && submittedFlags == partial,
+                "Reader cleanup affected an unrelated Nickel flush");
+        requestReadingRefresh(
+                &page, { RefreshIntent::ReadingPage, illustration, PageTurnRefresh::Strong, 1 });
+        send(store, ordinary);
+        require(submitted == QRegion(reader.rect()) && submittedFlags == cleanup,
+                "Explicit cleanup lost its waveform or did not replace the illustrated turn");
+        send(store, ordinary);
+        require(submitted == QRegion(damage) && submittedFlags == ordinary,
+                "Explicit cleanup or turn intent repeated on a later flush");
+    }
+    kobalt::nextAnimationIoctl = nullptr;
+    setReaderRefreshWindow(nullptr);
+    nativeFlush = nullptr;
+}
 } // namespace
+
+static void checkUpdateChannels()
+{
+    using namespace kobalt;
+    UpdateChannel saved = UpdateChannel::Beta;
+    UpdateOffer pending;
+    UpdateChannel checked = saved;
+    const CheckForUpdate check = [&](UpdateChannel channel, UpdateCheckMode mode,
+                                     UpdateOffer offer) {
+        require(mode == UpdateCheckMode::Manual, "the check button requests an interactive check");
+        checked = channel;
+        pending = std::move(offer);
+    };
+    bool automatic = false;
+    const UpdateChannelPreference preference{ [&] { return saved; },
+                                              [&](UpdateChannel value) { saved = value; },
+                                              [&] { return automatic; },
+                                              [&](bool value) { automatic = value; } };
+    AboutPage withoutUpdater;
+    require(!withoutUpdater.findChild<QWidget *>("manageUpdates")
+                    && !withoutUpdater.findChild<QPushButton *>("checkForUpdate"),
+            "About hides both controls when the updater is unavailable");
+    QWidget host;
+    host.resize(1024, 1100);
+    host.show();
+    UpdateSettingsModal *sheet = nullptr;
+    AboutPage about(&host, [&] {
+        sheet = new UpdateSettingsModal(&host, check, preference);
+        sheet->dismissed = [&] { sheet->hide(); };
+        sheet->show();
+    });
+    auto *manage = about.findChild<QPushButton *>("manageUpdates");
+    require(manage && !about.findChild<QWidget *>("updateChannels"),
+            "About has a separate Manage updates button");
+    manage->click();
+    require(sheet && !pending, "opening the sheet does not check for a release");
+    auto *scheduleRow = sheet->findChild<QPushButton *>("automaticUpdateChecks");
+    auto *off = sheet->findChild<QCheckBox *>("automaticUpdatesOff");
+    auto *daily = sheet->findChild<QCheckBox *>("automaticUpdatesDaily");
+    require(scheduleRow && off && daily && !daily->isVisible(),
+            "schedule choices are in a separate picker");
+    scheduleRow->click();
+    require(off->isVisible() && off->isChecked() && !off->accessibleDescription().isEmpty()
+                    && !daily->accessibleDescription().isEmpty(),
+            "the picker explains both choices and defaults to Off");
+    daily->click();
+    require(automatic && !pending && scheduleRow->isVisible(),
+            "Daily saves the preference and returns without checking");
+    auto *beta = sheet->findChild<QCheckBox *>("updateBeta");
+    auto *nightly = sheet->findChild<QCheckBox *>("updateNightly");
+    auto *button = sheet->findChild<QPushButton *>("checkForUpdate");
+    require(beta && nightly && button && beta->isChecked(), "Beta is selected on a new profile");
+    const auto action = [&](const char *name) {
+        for (auto *item : sheet->findChildren<QPushButton *>(name))
+            if (item->isVisible())
+                return item;
+        return static_cast<QPushButton *>(nullptr);
+    };
+    require(button->height() == scheduleRow->height(), "all update actions have the same row height");
+    button->click();
+    require(pending && action("cancelUpdateCheck") && !button->isVisible(),
+            "checking opens a cancellable modal");
+    pending("You have the latest version", {});
+    require(action("closeUpdateResult") && !button->isVisible(), "results open in a notice");
+    action("closeUpdateResult")->click();
+    require(button->isVisible(), "closing the notice restores Manage updates");
+    button->click();
+    action("cancelUpdateCheck")->click();
+    auto *channelRow = sheet->findChild<QPushButton *>("updateChannels");
+    require(channelRow && !nightly->isVisible(), "channel choices appear only in the picker");
+    channelRow->click();
+    require(nightly->isVisible() && !button->isVisible(),
+            "the radio picker replaces the management card");
+    nightly->click();
+    require(!nightly->isVisible() && button->isVisible(),
+            "choosing a channel returns to Manage updates");
+    bool installed = false;
+    pending("v1.2.2", [&] { installed = true; });
+    button->click();
+    require(!installed && checked == UpdateChannel::Nightly && saved == checked,
+            "changing channel discards the earlier offer and checks the selected channel");
+    pending("v1.0-beta.12", [&] { installed = true; });
+    require(action("updateNotNow") && action("updateNow"), "manual and automatic offers use the same actions");
+    action("updateNotNow")->click();
+    require(!installed && button->isVisible(), "Not Now returns without installing");
+    button->click();
+    pending("v1.0-beta.12", [&] { installed = true; });
+    action("updateNow")->click();
+    require(installed, "the current offer installs after confirmation");
+    require(!sheet->isVisible(), "confirmation dismisses the sheet before installing");
+    manage->click();
+    require(sheet->findChild<QCheckBox *>("automaticUpdatesDaily")->isChecked(),
+            "About restores automatic checks");
+    require(sheet->findChild<QCheckBox *>("updateNightly")->isChecked(),
+            "About restores the saved channel");
+    sheet->findChild<QPushButton *>("automaticUpdateChecks")->click();
+    sheet->findChild<QCheckBox *>("automaticUpdatesOff")->click();
+    require(!automatic, "Off disables the saved daily check");
+}
 
 int main(int argc, char **argv)
 {
     QApplication application(argc, argv);
+    checkUpdateChannels();
     checkSleepRefresh();
+    checkReaderRefresh();
     checkBattery();
     require(!kobalt::nativeLandscapeBezelOnLeft(), "other panels keep the standard landscape turn");
     pewter::options().claraColour = true;
@@ -262,8 +458,8 @@ int main(int argc, char **argv)
     QWidget cover(&opening);
     for (bool dark : { false, true }) {
         opening.setProperty("reader_dark", dark);
-        kobalt::platform::pageRefresh(&cover, true);
-        kobalt::platform::coverRefresh(&cover);
+        requestRefresh(&cover, RefreshIntent::CleanPage);
+        requestRefresh(&cover, RefreshIntent::Cover);
         require(cover.testAttribute(Qt::WA_KoboEpdUpdateModePartial),
                 "Cover replacement did not request partial mode");
         require(!cover.testAttribute(Qt::WA_KoboEpdUpdateModeFull)
@@ -303,6 +499,12 @@ int main(int argc, char **argv)
     for (bool tolino : { false, true }) {
         pewter::options().tolino = tolino;
         require(kobalt::nativeReaderSleepScreenAvailable(), "sleep screens support both brands");
+        const auto services = kobalt::nickel::readerHostServices();
+        require(services.brand
+                        == (tolino ? kobalt::ReaderBrand::Tolino : kobalt::ReaderBrand::Kobo),
+                "host reports the active Nickel brand");
+        require(services.preferEmbeddedSleepCover == tolino,
+                "Tolino prefers the embedded sleep cover");
         require(kobalt::nativeReaderCoverPath(nullptr).isEmpty(), "missing volume has no cover");
         require(kobalt::nativeReaderCoverPath(&volume).isEmpty(), "empty image ID has no cover");
         volume.data->values["ImageID"] = QStringLiteral("default");

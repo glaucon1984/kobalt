@@ -140,7 +140,7 @@ Android, desktop and Kobo record foreground reading intervals in `reading_sessio
 
 ### Activity records
 
-[Activity](../reader/progress.md#activity) reads sessions, daily totals, book records and saved words on the writer thread. Its records are format-1 `profile_state` records.
+The Stats caption reads daily totals and session timing on the writer thread. It uses hourly records to distinguish sessions with recorded hours from older sessions that need an estimate. Opening [Activity](../reader/progress.md#activity) also reads full session details, book records and saved-word counts. Daily and hourly totals are format-1 `profile_state` records.
 
 - `activity-hidden-books` holds a `books` array of book keys. It is deleted when empty. A missing, damaged or newer record hides nothing and is not rewritten.
 - `reading-day:<ISO date>:<opening UUID>` holds one opening's active milliseconds for one local date. Newer records also hold the book key.
@@ -188,12 +188,12 @@ Android, desktop and Kobo record foreground reading intervals in `reading_sessio
 
 Profile preparation checks saved data before anything uses it. On Kobo it runs when the first book opens. On Android and desktop it runs when the reader controller starts, and again before a book opens if storage failed.
 
-- `reader-settings.json` and `kosync.json` are unusable when they are not valid JSON, are over 16 KiB or have a `schema` other than 1. Settings without a `schema` are upgraded, not moved.
+- Invalid JSON, files over 16 KiB and unsupported schemas are unusable. Reader settings support schema 1. Settings without a schema are upgraded. KOSync accounts support schemas 1 and 2.
 - `kobalt.sqlite` is unusable when it has Kobalt's application ID and an unsupported version, or is damaged, empty, foreign or in another encoding.
 - A lock or an I/O error does not make a file unusable.
 - Kobalt renames an unusable file into `backups/` in the profile directory, so the bytes stay the same. A newer file gets `.bak`. A damaged file gets `.corrupted.bak`. A number keeps backups from replacing each other, for example `reader-settings.json.corrupted.2.bak`.
 - The database's `-wal`, `-journal` and `-shm` files move with it. A readable database first folds in a log left by a crash. A file that is not a database loses its log when SQLite opens it.
-- `backups/` holds only these recovery copies. `migration-backup/` holds import snapshots.
+- `backups/` holds these recovery copies and, on Kobo, `legacy-profile/` with the profile files of beta 10 and earlier ([Kobo updates](../reader/kobo-ota.md)). `migration-backup/` holds import snapshots.
 - Settings then start from defaults, the sync account is signed out and the database starts empty. The next reader shows a notice after its first page. It names what was reset and where the backups are.
 - When a file cannot be read or moved, Kobalt does not use the profile. Kobo shows an alert that recommends a file system repair or a reset, and offers Kobo's own reader. Android and desktop refuse to open the book with the same advice. The next opening checks again.
 - Settings that become damaged, too large or newer while a book is open stay in place. Close and synchronous checkpoints then skip layout memory and still save the position. A read error still fails those saves, so closing offers Retry.

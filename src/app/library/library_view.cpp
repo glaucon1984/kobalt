@@ -153,12 +153,12 @@ public:
     struct Placement
     {
         QRect area, cover;
-        const Book *book = nullptr;
+        Book book;
     };
 
     View view = View::Grid;
     CoverSize coverSize = CoverSize::Medium;
-    QVector<const Book *> books;
+    QVector<Book> books;
     int page = 0;
     std::function<void(const QString &)> openRequested, holdRequested;
     std::function<void(int)> turnRequested;
@@ -215,8 +215,8 @@ protected:
         if (event->type() == QEvent::TouchCancel) {
             hold.stop();
             gestureActive = held = false;
-            pressed = -1;
-            setHighlight(-1);
+            pressed.clear();
+            setHighlight({});
             event->accept();
             return true;
         }
@@ -253,11 +253,11 @@ protected:
         placed = placements();
         held = false;
         start = event->pos();
-        pressed = hitAt(event->pos());
-        if (pressed >= 0 && placed[pressed].book) {
+        const auto hit = hitAt(start);
+        pressed = hit >= 0 ? placed[hit].book.key : QString();
+        if (!pressed.isEmpty())
             hold.start(event);
-            setHighlight(pressed);
-        }
+        setHighlight(pressed);
     }
 
     void mouseMoveEvent(QMouseEvent *event) override
@@ -266,7 +266,7 @@ protected:
         // distance, in screen points, would cancel a hold on the slightest drift.
         if ((event->pos() - start).manhattanLength() > metrics::holdSlop) {
             hold.stop();
-            setHighlight(-1);
+            setHighlight({});
         }
     }
 
@@ -281,64 +281,66 @@ protected:
             triggerHold();
         if (!guard)
             return;
-        setHighlight(-1);
+        setHighlight({});
+        const auto key = std::exchange(pressed, {});
+        if (std::exchange(held, false))
+            return;
         const auto delta = event->pos() - start;
         // A horizontal swipe turns the page, as in the reader.
-        if (!held && qAbs(delta.x()) > 4 * QApplication::startDragDistance()
+        if (qAbs(delta.x()) > 4 * QApplication::startDragDistance()
             && qAbs(delta.x()) > 2 * qAbs(delta.y())) {
             if (turnRequested)
                 turnRequested(delta.x() < 0 ? 1 : -1);
-            pressed = -1;
             return;
         }
+        placed = placements();
         const int released = hitAt(event->pos());
-        if (!held && released >= 0 && released == pressed) {
-            const auto &hit = placed[released];
-            if (hit.book && openRequested)
-                openRequested(hit.book->key);
-        }
-        pressed = -1;
-        held = false;
+        if (!key.isEmpty() && released >= 0 && placed[released].book.key == key && openRequested)
+            openRequested(key);
     }
 
     void contextMenuEvent(QContextMenuEvent *event) override
     {
         placed = placements();
         const int hit = hitAt(event->pos());
-        if (hit >= 0 && placed[hit].book && holdRequested) {
+        if (hit >= 0 && holdRequested) {
             held = true;
             hold.stop();
-            setHighlight(-1);
-            holdRequested(placed[hit].book->key);
+            setHighlight({});
+            const auto key = placed[hit].book.key;
+            holdRequested(key);
         }
     }
 
 private:
     void triggerHold()
     {
-        if (held || pressed < 0 || !placed.value(pressed).book)
+        if (held || pressed.isEmpty())
+            return;
+        placed = placements();
+        const auto hit = hitAt(start);
+        if (hit < 0 || placed[hit].book.key != pressed)
             return;
         held = true;
-        setHighlight(-1);
-        if (holdRequested)
-            holdRequested(placed[pressed].book->key);
+        setHighlight({});
+        if (holdRequested) {
+            const auto key = pressed;
+            holdRequested(key);
+        }
     }
 
     // The book under a press, drawn pressed until the press ends or moves away.
-    int highlighted = -1;
+    QString highlighted;
 
-    void setHighlight(int value)
+    void setHighlight(const QString &key)
     {
-        if (highlighted == value)
+        if (highlighted == key)
             return;
-        highlighted = value;
+        highlighted = key;
         update();
     }
 
-    bool isHighlighted(const Placement &hit) const
-    {
-        return highlighted >= 0 && highlighted < placed.size() && &hit == &placed[highlighted];
-    }
+    bool isHighlighted(const Placement &hit) const { return hit.book.key == highlighted; }
 
     std::function<QString(const QString &)> coverPath;
     QCache<QString, QImage> covers;
@@ -347,8 +349,8 @@ private:
     bool gestureActive = false;
     QPoint start;
     QSize laidOut;
-    int perPage = 1, pages = 1, columns = 1, cellWidth = 0, cellHeight = 0, coverWidth = 0,
-        pressed = -1;
+    int perPage = 1, pages = 1, columns = 1, cellWidth = 0, cellHeight = 0, coverWidth = 0;
+    QString pressed;
     // Rows on a page: the first row's top and the distance between rows.
     // Space a page cannot use is shared above, between and below the rows,
     // so a page looks the same on every screen size.
@@ -492,7 +494,7 @@ private:
         const auto note = ui::noteColor(this), divider = ui::dividerColor(this);
         const auto paper = palette().color(QPalette::Window);
         for (const auto &hit : placed) {
-            const auto &book = *hit.book;
+            const auto &book = hit.book;
             const auto &area = hit.area;
             // A pressed row turns the reader's pressed gray, as list rows do.
             if (isHighlighted(hit))
@@ -560,7 +562,7 @@ private:
     void paintGrid(QPainter &painter, const QColor &ink, const QColor &paper)
     {
         for (const auto &hit : placed) {
-            const auto &book = *hit.book;
+            const auto &book = hit.book;
             paintCover(painter, hit.cover, book, ink, paper, true);
             // A pressed cover gets a heavy frame along its own edge, clear of the
             // progress bar and the neighbouring covers.
@@ -759,9 +761,10 @@ public:
             rows.append(row);
         }
         for (int i = 0; i < rows.size(); ++i) {
-            rows[i]->setVisible(i < index.folders.size());
-            if (i >= index.folders.size())
+            if (i >= index.folders.size()) {
+                rows[i]->hide();
                 continue;
+            }
             rows[i]->setTitle(index.folders[i].label);
             rows[i]->setDetail(index.folders[i].key.startsWith('/') ? index.folders[i].key
                                                                     : QString());
@@ -804,6 +807,7 @@ private:
         QVector<QPair<int, int>> items;
         for (int i = 0; i < rows.size() && i < index.folders.size(); ++i) {
             rows[i]->setGeometry(0, y, width(), ui::metrics::list::twoLines);
+            rows[i]->show();
             items.append({ y, y + int(ui::metrics::list::twoLines) });
             y += ui::metrics::list::twoLines;
         }
@@ -849,8 +853,11 @@ private:
 };
 
 LibraryView::LibraryView(const Index &index, std::function<QString(const QString &)> coverPath,
-                         QWidget *parent)
-    : ui::Panel(parent), index(index), coverPath(coverPath)
+                         QWidget *parent, QString fixedBookFolder)
+    : ui::Panel(parent),
+      index(index),
+      fixedBookFolder(std::move(fixedBookFolder)),
+      coverPath(coverPath)
 {
     setObjectName("library");
     setAttribute(Qt::WA_StyledBackground);
@@ -966,11 +973,18 @@ LibraryView::LibraryView(const Index &index, std::function<QString(const QString
         rebuild(true);
     });
     pages->openRequested = [this](const QString &key) {
+        const auto book = this->index.books.constFind(key);
+        if (book == this->index.books.constEnd() || book->hidden)
+            return;
         closeOverlay();
         if (openBook)
             openBook(key);
     };
-    pages->holdRequested = [this](const QString &key) { showBookMenu(key); };
+    pages->holdRequested = [this](const QString &key) {
+        const auto book = this->index.books.constFind(key);
+        if (book != this->index.books.constEnd() && !book->hidden)
+            showBookMenu(key);
+    };
     pages->turnRequested = [this](int direction) {
         if (pages->pageCount() > 1) {
             pages->page = pager->turnTarget(direction);
@@ -1035,7 +1049,10 @@ QWidget *LibraryView::buildEmpty()
     ui::readerStyle(message, ui::styles::brand(metrics::message, true) + "background:transparent;");
     column->addWidget(message);
     column->addSpacing(ui::px(24));
-    auto *body = new kobalt::ui::InterfaceLabel(strings::get("library.empty_body"), page);
+    const auto instructions = fixedBookFolder.isEmpty()
+            ? strings::get("library.empty_body")
+            : strings::get("library.fixed_folder_body").arg(fixedBookFolder);
+    auto *body = new kobalt::ui::InterfaceLabel(instructions, page);
     body->setObjectName("libraryEmptyBody");
     body->setWordWrap(true);
     body->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -1054,14 +1071,21 @@ QWidget *LibraryView::buildEmpty()
     };
     // A host picker can enter a nested event loop. Finish the button release
     // and restore its painting before opening one.
-    button(strings::get("library.open_book"), "libraryOpenBook", true, [this] {
-        if (openFile)
-            QTimer::singleShot(0, this, openFile);
-    });
-    button(strings::get("library.choose_folder"), "libraryChooseFolder", false, [this] {
-        if (addFolder)
-            QTimer::singleShot(0, this, addFolder);
-    });
+    if (fixedBookFolder.isEmpty()) {
+        button(strings::get("library.open_book"), "libraryOpenBook", true, [this] {
+            if (openFile)
+                QTimer::singleShot(0, this, openFile);
+        });
+        button(strings::get("library.choose_folder"), "libraryChooseFolder", false, [this] {
+            if (addFolder)
+                QTimer::singleShot(0, this, addFolder);
+        });
+    } else {
+        button(strings::get("library.rescan_books"), "libraryRescanBooks", true, [this] {
+            if (rescan)
+                rescan();
+        });
+    }
     scroll->setWidget(page);
     scroll->hide();
     return scroll;
@@ -1193,6 +1217,7 @@ void LibraryView::applySettings(const Settings &settings)
 void LibraryView::setSearching(bool value)
 {
     searching = value;
+    arrange(!pager->isHidden());
     query->setVisible(value);
     closeSearch->setVisible(value);
     search->setVisible(!value);
@@ -1210,34 +1235,29 @@ void LibraryView::setSearching(bool value)
         else
             QGuiApplication::inputMethod()->hide();
     }
-    arrange();
     rebuild(false);
 }
 
 void LibraryView::rebuild(bool keepPage)
 {
     const auto &settings = index.settings;
-    const bool noLibrary = index.folders.isEmpty() && index.visibleCount() == 0 && !scanning;
-    empty->setVisible(noLibrary);
-    if (noLibrary && !(about && about->isVisible()))
-        empty->raise();
+    const bool noLibrary = index.visibleCount() == 0 && !scanning
+            && (fixedBookFolder.isEmpty() ? index.folders.isEmpty() : !searching);
     const auto text = searching ? query->text() : QString();
     const bool home = settings.view == View::Home;
     // Home shows the largest covers; the cover grid uses the chosen size.
     pages->coverSize = home ? CoverSize::Large : settings.coverSize;
     pages->home = home;
-    if (home) {
-        // The books in progress as covers, the most recently opened first.
-        pages->view = View::Grid;
-        pages->books = library::arrange(index, { Sort::Opened, false, text });
-        pages->books.erase(
-                std::remove_if(pages->books.begin(), pages->books.end(),
-                               [](const Book *book) { return book->status() != Status::Reading; }),
-                pages->books.end());
-    } else {
-        pages->view = settings.view;
-        pages->books = library::arrange(index, { settings.sort, settings.hideFinished, text });
-    }
+    // Home shows books in progress, most recently opened first.
+    pages->view = home ? View::Grid : settings.view;
+    const auto ordered = library::arrange(
+            index, { home ? Sort::Opened : settings.sort, !home && settings.hideFinished, text });
+    // The scanner can change the index before the next throttled redraw.
+    pages->books.clear();
+    pages->books.reserve(ordered.size());
+    for (const auto *book : ordered)
+        if (!home || book->status() == Status::Reading)
+            pages->books.append(*book);
     if (!keepPage)
         pages->page = 0;
     pages->dirty = true;
@@ -1268,22 +1288,23 @@ void LibraryView::rebuild(bool keepPage)
         const int available = qMax(1, height() - chrome::actionHeight - chrome::toolStripHeight);
         const auto cells = listCells(size(), available);
         const int capacity = cells.width() * cells.height();
-        pager->setVisible(pages->books.size() > capacity);
-        arrange();
+        arrange(pages->books.size() > capacity);
     }
     const int count = pages->pageCount();
     pager->setPage(pages->page, count, {}, true);
-    pager->setVisible(count > 1);
+    arrange(count > 1);
+    empty->setVisible(noLibrary);
+    if (noLibrary && !(about && about->isVisible()))
+        empty->raise();
     sort->setVisible(!noLibrary);
     for (auto *mode : modes)
         mode->setVisible(!noLibrary);
-    arrange();
     sort->update();
     pages->QWidget::update();
     QWidget::update();
 }
 
-void LibraryView::arrange()
+void LibraryView::arrange(bool showPager)
 {
     const int bar = chrome::actionHeight - chrome::heavyRule;
     int x = width();
@@ -1311,14 +1332,15 @@ void LibraryView::arrange()
     // way to a caption that large text makes too wide to sit beside it.
     const bool squares = sortButton->busy && sortButton->fitsBeside(hint.width());
     sortButton->progressWidth = squares ? hint.width() : 0;
-    progress->setVisible(squares);
     progress->setGeometry(chrome::inset, toolbarTop + (chrome::toolStripHeight - hint.height()) / 2,
                           hint.width(), hint.height());
+    progress->setVisible(squares);
     const int top = toolbarTop + chrome::toolStripHeight;
-    const int bottom = !pager->isHidden() ? height() - chrome::actionHeight : height();
+    const int bottom = showPager ? height() - chrome::actionHeight : height();
     const int gap = pages->view == View::List ? 0 : ui::px(8);
     pages->setGeometry(0, top + gap, width(), qMax(1, bottom - top - gap));
     pager->setGeometry(0, height() - chrome::actionHeight, width(), chrome::actionHeight);
+    pager->setVisible(showPager);
     empty->setGeometry(0, chrome::actionHeight, width(), qMax(1, height() - chrome::actionHeight));
     if (folderPage)
         folderPage->setGeometry(rect());
@@ -1331,7 +1353,7 @@ void LibraryView::arrange()
 void LibraryView::resizeEvent(QResizeEvent *)
 {
     pages->dirty = true;
-    arrange();
+    arrange(!pager->isHidden());
     rebuild(true);
     if (keyboard)
         keyboard->place();
@@ -1489,23 +1511,32 @@ void LibraryView::showMoreSheet()
     }
     moreSheetWords = words;
     if (!moreSheet) {
-        QVector<ui::ActionMenuItem> items{
-            ui::actionItem(strings::get("library.add_folder"), "libraryMoreAddFolder",
-                           ui::ControlIcon::FolderPlus,
-                           [this] {
-                               if (addFolder)
-                                   QTimer::singleShot(0, this, addFolder);
-                           }),
-            ui::actionItem(strings::get("library.open_book"), "libraryMoreOpenBook",
-                           ui::ControlIcon::Dictionary,
-                           [this] {
-                               if (openFile)
-                                   QTimer::singleShot(0, this, openFile);
-                           }),
-            ui::actionItem(
-                    strings::get("library.folders"), "libraryMoreFolders", ui::ControlIcon::Folders,
-                    [this] { showFolders(); }, true),
-        };
+        QVector<ui::ActionMenuItem> items;
+        if (fixedBookFolder.isEmpty()) {
+            items = {
+                ui::actionItem(strings::get("library.add_folder"), "libraryMoreAddFolder",
+                               ui::ControlIcon::FolderPlus,
+                               [this] {
+                                   if (addFolder)
+                                       QTimer::singleShot(0, this, addFolder);
+                               }),
+                ui::actionItem(strings::get("library.open_book"), "libraryMoreOpenBook",
+                               ui::ControlIcon::Dictionary,
+                               [this] {
+                                   if (openFile)
+                                       QTimer::singleShot(0, this, openFile);
+                               }),
+                ui::actionItem(
+                        strings::get("library.folders"), "libraryMoreFolders",
+                        ui::ControlIcon::Folders, [this] { showFolders(); }, true),
+            };
+        } else {
+            items.append(ui::actionItem(strings::get("library.rescan_books"), "libraryMoreRescan",
+                                        ui::ControlIcon::Refresh, [this] {
+                                            if (rescan)
+                                                rescan();
+                                        }));
+        }
         if (words)
             items.append(ui::actionItem(
                     strings::get("library.my_words"), "libraryMoreWords", ui::ControlIcon::Note,
@@ -1519,6 +1550,10 @@ void LibraryView::showMoreSheet()
                                  strings::get("library.resource_folders"),
                                  "libraryMoreResourceFolders", ui::ControlIcon::Folders,
                                  [this] { showResourceFolders(); }, true));
+        if (exitApp)
+            items.append(ui::actionItem(strings::get("reader.exit"), "libraryMoreExit",
+                                        ui::ControlIcon::Close,
+                                        [this] { QTimer::singleShot(0, this, exitApp); }));
         moreSheet = new ui::ActionMenu(this, {}, items);
         moreSheet->setObjectName("libraryMoreSheet");
         moreSheet->dismissed = [this] { closeOverlay(); };
@@ -1581,7 +1616,7 @@ void LibraryView::showResourceFolders()
 void LibraryView::showAbout()
 {
     if (!about)
-        about = new AboutScreen(this);
+        about = new AboutScreen(this, checkForUpdate, updatePreference);
     about->setGeometry(rect());
     setDark(dark);
     about->open();

@@ -20,6 +20,7 @@ New books start with the text style of the last book read.
   - Dragging snaps to evenly spaced marks at 100%, 110%, 120%, 130%, 140%, 150%, 175%, 200%, 250% and 300%. The plus and minus buttons change it by one percentage point.
   - Older saved spacing is converted once to preserve its approximate appearance: 122% becomes 150%, other values are squared and divided by 100, rounded to a whole percent and capped at 300%.
 - For a selected variable font with a weight axis, Variable weight selects its designed weight within the font's supported range and reflows the page. Thickness adjusts outlines for every font without changing pagination. It ranges from 0 to +12, with a slider mark and a plus/minus adjustment at every integer.
+- If you select a reading font or Kobalt substitutes an unavailable publisher font, light text uses the regular weight or your chosen Variable weight. Heavier weights and italic styling stay available. Publisher Fonts preserves light text when the book's named font is available. [Book normalization](book-styles.md) can normalize light publisher text and raise a selected variable weight below regular.
 - Variable fonts show an additional Variable weight slider with marks at the supported endpoints and common weights.
   - Optical size has nonlinear marks within the font's supported range when that axis is available. The two settings are saved independently and can be used together. Variable weight starts at 450, clamped to the font's supported range. Saved book weights take precedence.
 
@@ -107,7 +108,8 @@ New books start with the text style of the last book read.
 
 - Turn on Show sideloaded fonts first in System > Nitpicks to move Sideloaded Fonts ahead of Recommended Fonts in every picker.
 
-- The Kobalt Collection includes Adelph, Alegreya, Aleo, Andada, Basker, Cartisse, Castoro, Halcyon, Publica, Scarlet, Technical and Yrsa. UI Fonts contains IBM Plex Mono, IBM Plex Sans, Kalam and Playpen Sans. Noto Serif appears under Supplemental Fonts (International) in the interface typeface pickers. Script-specific and math fallbacks still render book content automatically.
+- The Kobalt Collection lists families alphabetically by display name. It includes Adelph, Alegreya, Aleo, Alizar, Andada, Appleton, Basker, Cartisse, Caslon, Castoro, Clara, Elstob, Erewhon, Halcyon, Membo, Publica, Readerly, Sable, Scarlet, Technical, Yrsa and Zilla Slab.
+- UI Fonts contains IBM Plex Mono, IBM Plex Sans, Kalam and Playpen Sans. Noto Serif appears under Supplemental Fonts (International) in the interface typeface pickers. Script-specific and math fallbacks still render book content automatically.
 
 - System Fonts lists TrueType and OpenType fonts installed with the firmware, including Kobo's compressed `QTD` fonts.
   - Encrypted `QTE` fonts are unavailable in the public reader. Kobalt keeps decoded copies in temporary storage for the renderer and font-name previews. It does not change the firmware files or include Kobo fonts in its packages. Unreadable fonts are skipped.
@@ -212,6 +214,7 @@ New books start with the text style of the last book read.
 - Both sliders snap to Publisher and 25% steps from 0% through 200%. First-line indent also snaps to 300%. Intermediate stops have no extra tick or label. The visible markers keep their original positions. With 12 pt text, a 100% indent is 12 pt. The plus and minus buttons adjust each value by one percent of the text size.
 - Releasing a slider renders the sample with both choices.
 - Custom spacing replaces vertical margins and padding on ordinary text paragraphs; custom indentation replaces their first-line indent. Headings, centered text, illustrations, quotations, lists, tables, notes, recognized verse and decorated or preformatted blocks keep their formatting. Unrecognized publisher markup can still need custom CSS.
+  - Custom spacing keeps the publisher's margins and padding on named scene breaks and on paragraphs with unusually large top gaps compared with their neighbors.
 - Both choices apply to every book when Settings closes. Styling preview modals stay centered and are no wider than a seven-inch portrait screen, scaled for display density, including on larger landscape screens.
 
 ## Text rendering
@@ -224,7 +227,8 @@ New books start with the text style of the last book read.
 - PNG, JPEG, GIF and SVG illustrations render in the book. GIF illustrations are static. Images keep their publisher spacing and CSS dimensions without automatic enlargement.
 - When an HTML `img` has two positive dimensions, `max-width` and `max-height` shrink both dimensions together to keep the specified proportions.
   - This applies to attribute and CSS dimensions, including SVG files loaded through `img`. This reading compatibility rule differs from browsers that clamp the two specified dimensions independently.
-  - Images that fit keep their specified dimensions, even when their proportions differ from the image file. Explicit zero sizes, automatic dimensions and CSS minimum constraints keep their existing behavior.
+  - Image boxes that fit keep their specified dimensions, even when their proportions differ from the image file. Explicit zero sizes, automatic dimensions and CSS minimum constraints keep their existing behavior.
+- An HTML `img` with `object-fit: contain` centers the artwork inside its sized box and scales it proportionally to fit. `object-fit: fill` draws the artwork across the box and is the default.
 - Inline SVG keeps its own viewport and `preserveAspectRatio` rules. With Reduce publisher spacing enabled, a one-pixel layout boundary retains positive top margins on leading illustrations.
 - Structural CSS selectors such as `:only-of-type` and `:nth-of-type` preserve publisher image spacing and centered text when opening a book or previewing appearance changes. CSS pixel and physical units use the reading screen's density. Inherited paragraph indentation keeps its direction at every text size. Explicit hanging indents remain supported.
 - Font-relative equations scale with the reading text. In dark mode, images marked as equations with `data-tex` or `role="math"` invert neutral ink while preserving coloured parts and transparency. Ordinary illustrations keep their colours.

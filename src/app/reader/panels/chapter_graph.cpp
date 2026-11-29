@@ -23,7 +23,7 @@ namespace chrome = ui::metrics::chrome;
 class ChapterBars : public QWidget
 {
 public:
-    explicit ChapterBars(QWidget *parent) : QWidget(parent) { setObjectName("rrChapterBars"); }
+    explicit ChapterBars(QWidget *parent) : QWidget(parent) { setObjectName("chapterBars"); }
 
     QVector<ChapterLink> chapters;
     ChapterSelection selection;
@@ -131,7 +131,7 @@ class ActivityRow final : public ui::Button
 public:
     explicit ActivityRow(QWidget *parent) : ui::Button(QString(), parent)
     {
-        setObjectName("rrGraphActivity");
+        setObjectName("graphActivity");
         setAccessibleName(strings::get("activity.title"));
     }
 
@@ -191,7 +191,7 @@ class ActivityCell final : public ui::Button
 public:
     explicit ActivityCell(QWidget *parent) : ui::Button(QString(), parent)
     {
-        setObjectName("rrGraphActivityCell");
+        setObjectName("graphActivityCell");
         setAccessibleName(strings::get("activity.title"));
     }
 
@@ -233,33 +233,34 @@ static int activityColumn()
 ChapterGraph::ChapterGraph(QWidget *parent, bool phoneLayout)
     : Panel(parent, Qt::BottomEdge), phoneLayout(phoneLayout)
 {
-    setObjectName("rrChapterGraph");
+    setObjectName("chapterGraph");
     message = new ui::InterfaceLabel(this);
-    message->setObjectName("rrGraphMessage");
+    message->setObjectName("graphMessage");
     message->setTextFormat(Qt::PlainText);
     message->setAlignment(Qt::AlignCenter);
     ui::readerStyle(message, ui::styles::font(chrome::labelText) + "background:transparent;");
     chapterCaption = new ui::InterfaceLabel(this);
-    chapterCaption->setObjectName("rrGraphChapterNumber");
+    chapterCaption->setObjectName("graphChapterNumber");
     ui::captionLabel(chapterCaption);
-    chapterCaption->setVisible(!phoneLayout);
+    if (phoneLayout)
+        chapterCaption->hide();
     // The page in the chapter follows the contents position on the caption line.
     positionSeparator = new ui::InterfaceLabel(QStringLiteral("·"), this);
-    positionSeparator->setObjectName("rrGraphPositionSeparator");
+    positionSeparator->setObjectName("graphPositionSeparator");
     ui::captionLabel(positionSeparator);
     positionSeparator->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
     chapterPage = new ui::InterfaceLabel(this);
-    chapterPage->setObjectName("rrGraphChapterPosition");
+    chapterPage->setObjectName("graphChapterPosition");
     ui::captionLabel(chapterPage);
     chapterPage->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     chapterCaption->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     chapterTitle = new ui::PrivateTextLabel(this);
-    chapterTitle->setObjectName("rrGraphChapterTitle");
+    chapterTitle->setObjectName("graphChapterTitle");
     chapterTitle->setTextFormat(Qt::PlainText);
     ui::readerStyle(chapterTitle, ui::styles::font(chrome::labelText) + "background:transparent;");
     bars = new ChapterBars(this);
     mode = new ui::CellButton(ui::ControlIcon::ZoomOut, this);
-    mode->setObjectName("rrGraphMode");
+    mode->setObjectName("graphMode");
     mode->setRule(ui::Edges(Qt::LeftEdge) | Qt::BottomEdge);
     connect(mode, &QPushButton::clicked, this, [this] {
         setDense(!dense);
@@ -268,7 +269,7 @@ ChapterGraph::ChapterGraph(QWidget *parent, bool phoneLayout)
     });
     wordScope = new ui::CellButton(ui::ControlIcon::Books, this);
     wordScope->hide();
-    wordScope->setObjectName("rrGraphWordScope");
+    wordScope->setObjectName("graphWordScope");
     wordScope->setAccessibleName(strings::get("stats.count_words_in"));
     wordScope->setToolTip(strings::get("stats.count_words_in"));
     wordScope->setRule(ui::Edges(Qt::LeftEdge) | Qt::BottomEdge);
@@ -276,7 +277,7 @@ ChapterGraph::ChapterGraph(QWidget *parent, bool phoneLayout)
         if (wordScopeRequested)
             wordScopeRequested();
     });
-    pager = new ui::PagerBar(this, "rrGraph");
+    pager = new ui::PagerBar(this, "graph");
     pager->previous->setAccessibleName(strings::get("chapter_contents.previous_chapters"));
     pager->next->setAccessibleName(strings::get("chapter_contents.next_chapters"));
     connect(pager->previous, &QPushButton::clicked, this, [this] {
@@ -293,9 +294,9 @@ ChapterGraph::ChapterGraph(QWidget *parent, bool phoneLayout)
     });
     // The word totals label the chart: the chapter's on the left, the book's on the right.
     chapterWords = new ui::InterfaceLabel(this);
-    chapterWords->setObjectName("rrGraphChapterWords");
+    chapterWords->setObjectName("graphChapterWords");
     bookWords = new ui::InterfaceLabel(this);
-    bookWords->setObjectName("rrGraphBookWords");
+    bookWords->setObjectName("graphBookWords");
     for (auto *label : { chapterWords, bookWords }) {
         label->setTextFormat(Qt::PlainText);
         ui::readerStyle(label,
@@ -304,10 +305,10 @@ ChapterGraph::ChapterGraph(QWidget *parent, bool phoneLayout)
     }
     chapterWords->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     bookWords->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    chapterCell = new StatsCell(this, "rrGraphChapter", strings::get("stats.chapter"));
-    chapterCell->detail->setObjectName("rrGraphNextChapter");
-    bookCell = new StatsCell(this, "rrGraphBook", strings::get("stats.book"));
-    sessionCell = new StatsCell(this, "rrGraphSession", strings::get("stats.session"));
+    chapterCell = new StatsCell(this, "graphChapter", strings::get("stats.chapter"));
+    chapterCell->detail->setObjectName("graphNextChapter");
+    bookCell = new StatsCell(this, "graphBook", strings::get("stats.book"));
+    sessionCell = new StatsCell(this, "graphSession", strings::get("stats.session"));
     activityRow = new ActivityRow(this);
     activityRow->hide();
     activityCell = new ActivityCell(this);
@@ -319,6 +320,7 @@ ChapterGraph::ChapterGraph(QWidget *parent, bool phoneLayout)
                 activityRequested();
         });
     refreshCells();
+    arrangeWords();
     hide();
 }
 
@@ -371,6 +373,7 @@ void ChapterGraph::setReading(int minutes, qint64 total, qint64 chapterMilliseco
     chapterTime = chapterMilliseconds;
     bookTime = bookMilliseconds;
     refreshCells();
+    arrangeWords();
 }
 
 // The time left at the session's pace. With shortForm, hours and minutes use a
@@ -444,7 +447,6 @@ void ChapterGraph::refreshCells()
             ? strings::get(wholeVolume ? "stats.volume_words" : "stats.main_words")
                       .arg(wordTotal(words))
             : QString();
-    arrangeWords();
 }
 
 QString ChapterGraph::activitySummary() const
@@ -459,7 +461,6 @@ void ChapterGraph::setActivity(const QString &summary)
     if (activityAvailable == bool(activityRequested))
         return;
     activityAvailable = bool(activityRequested);
-    arrange();
     redraw();
 }
 
@@ -578,7 +579,6 @@ void ChapterGraph::open()
 void ChapterGraph::resizeEvent(QResizeEvent *event)
 {
     Panel::resizeEvent(event);
-    arrange();
     redraw();
 }
 
@@ -670,10 +670,12 @@ void ChapterGraph::arrangeWords()
     const int bookWidth =
             qMin((inner - gap) / 2, ui::interfaceTextWidth(bookWordsText, metrics) + 2);
     const int chapterWidth = qMax(1, inner - bookWidth - gap);
-    chapterWords->setVisible(!wordsInCells());
-    bookWords->setVisible(!wordsInCells());
-    chapterWords->setGeometry(chrome::inset, top, chapterWidth, wordsRowHeight());
-    bookWords->setGeometry(width() - chrome::inset - bookWidth, top, bookWidth, wordsRowHeight());
+    const int rowHeight = wordsRowHeight();
+    chapterWords->setGeometry(chrome::inset, top, chapterWidth, rowHeight);
+    bookWords->setGeometry(width() - chrome::inset - bookWidth, top, bookWidth, rowHeight);
+    const bool showWords = !wordsInCells();
+    chapterWords->setVisible(showWords);
+    bookWords->setVisible(showWords);
     chapterWords->setText(ui::elideInterfaceText(chapterWordsText, metrics, chapterWidth));
     bookWords->setText(ui::elideInterfaceText(bookWordsText, metrics, bookWidth));
 }
@@ -731,9 +733,9 @@ void ChapterGraph::arrange()
             : qBound(0, ui::interfaceTextWidth(chapterCaption->text(), captionMetrics) + 2,
                      titleWidth - pageWidth - separatorWidth);
     chapterCaption->setGeometry(chrome::inset, headingTop, captionWidth, captionHeight);
-    positionSeparator->setVisible(both);
     positionSeparator->setGeometry(chrome::inset + captionWidth, headingTop, separatorWidth,
                                    captionHeight);
+    positionSeparator->setVisible(both);
     chapterPage->setGeometry(chrome::inset + captionWidth + separatorWidth, headingTop, pageWidth,
                              captionHeight);
     chapterTitle->setGeometry(chrome::inset, headingTop + captionHeight + chapters::headingGap,
@@ -755,9 +757,8 @@ void ChapterGraph::arrange()
     arrangeWords();
     const int cells = top + chart + wordsHeight() + pagerHeight();
     const bool row = activityRowShown();
-    activityRow->setVisible(row);
     activityRow->setGeometry(0, cells + chapters::cellHeight, width(), chapters::activityHeight);
-    activityCell->setVisible(activityAvailable && !row);
+    activityRow->setVisible(row);
     const int cellsWidth = this->cellsWidth();
     for (int column = 0; column < 3; ++column) {
         auto *cell = QVector<StatsCell *>{ chapterCell, bookCell, sessionCell }[column];
@@ -765,6 +766,7 @@ void ChapterGraph::arrange()
         cell->setGeometry(left, cells, cellsWidth * (column + 1) / 3 - left, chapters::cellHeight);
     }
     activityCell->setGeometry(cellsWidth, cells, width() - cellsWidth, chapters::cellHeight);
+    activityCell->setVisible(activityAvailable && !row);
 }
 
 int ChapterGraph::cellsWidth() const
@@ -782,13 +784,13 @@ void ChapterGraph::redraw(bool paging)
     anchor = qBound(0, anchor, qMax(0, int(chapters.size()) - 1));
     const int first = graphPage() * capacity();
     const bool available = ready && error.isEmpty() && !chapters.isEmpty();
-    bars->setVisible(available);
-    message->setVisible(!available);
     message->setText(!error.isEmpty()
                              ? strings::get("chapter_graph.chapter_lengths_are_unavailable")
                              : !ready ? strings::get("stats.counting")
                                       : strings::get("chapter_graph.no_chapter_lengths_available"));
     arrange();
+    bars->setVisible(available);
+    message->setVisible(!available);
     pager->setPage(graphPage(), available ? graphPages() : 1);
     const int columns = qMin(capacity(), int(chapters.size()));
     bars->chapters = chapters;

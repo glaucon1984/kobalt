@@ -17,7 +17,9 @@ public:
     KosyncPage(QWidget *parent, QWidget *overlayParent, KeyboardFactory keyboard,
                KosyncScheduleEditor &scheduleEditor);
     ~KosyncPage() override;
-    void setAccount(const QString &server, const QString &username, bool signedIn, bool automatic);
+    void setAccount(const QString &server, const QString &username, bool signedIn, bool automatic,
+                    const QString &system = {});
+    void setServerSystem(const QString &system);
     void setSchedule(const kosync::Schedule &schedule);
     // Which platform moments the Automatic sync sheet offers.
     void setScheduleFeatures(bool sleepWake, bool wifi);
@@ -70,7 +72,10 @@ private:
     void dismissSyncHelp();
     void showMatchingChoices();
     void dismissMatchingChoices();
+    void confirmLogout();
+    void dismissLogoutConfirmation();
     void showSchedule();
+    QPointer<ui::ChoiceModal> logoutDialog_;
     void updateAutomaticCaption();
     QPointer<ui::NoticeModal> syncHelp_;
     QPointer<ui::NoticeModal> matchingDialog_;

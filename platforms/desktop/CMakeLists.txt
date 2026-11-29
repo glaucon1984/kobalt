@@ -50,9 +50,10 @@ if(BUILD_TESTING)
         endif()
     endforeach()
 endif()
-include("${KOBALT_ROOT}/dependencies/local-engine.cmake")
-kobalt_local_engine()
 option(KOBALT_SANITIZE "Check desktop memory accesses and C++ object lifetimes" OFF)
+include("${KOBALT_ROOT}/dependencies/local-engine.cmake")
+# The engine build reads KOBALT_SANITIZE and adds the same address and division checks.
+kobalt_local_engine()
 if(KOBALT_SANITIZE)
     # At -O0 GCC instruments a separate stack frame for inline helpers on each pixel.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -108,6 +109,7 @@ add_library(kobalt-core OBJECT ${shared} display.cpp ../standalone/native_image.
     "${source}/assets/system_fonts.cpp"
     "${source}/support/diagnostics.cpp" "${source}/support/main_thread.cpp"
     "${source}/publication/publication.cpp" "${source}/publication/zip_resource.cpp"
+    "${source}/publication/zip_resource_file.cpp"
     "${source}/publication/resource_cache.cpp" "${source}/publication/local_resources.cpp"
     "${source}/publication/image_policy.cpp"
     "${source}/publication/native_resources.cpp" "${source}/publication/resource_server.cpp"
@@ -151,7 +153,7 @@ endif()
 file(GLOB_RECURSE app_sources CONFIGURE_DEPENDS "${source}/app/*.cpp" "${source}/ui/*.cpp")
 add_library(kobalt-desktop OBJECT ${app_sources}
     window.cpp services.cpp engine_monitor.cpp
-    ../standalone/reader.cpp ../standalone/start_screen.cpp
+    ../standalone/library_sleep_frame.cpp ../standalone/reader.cpp ../standalone/start_screen.cpp
     "${source}/platform/api/reader_orientation.cpp")
 target_link_libraries(kobalt-desktop PUBLIC kobalt-core)
 target_compile_options(kobalt-desktop PRIVATE -Wall -Wextra)
@@ -199,7 +201,7 @@ else()
     </dict></array>")
 endif()
 message(STATUS "Desktop app: ${KOBALT_BUNDLE_NAME}, ${KOBALT_BUNDLE_IDENTIFIER}")
-add_executable(Kobalt main.cpp)
+add_executable(Kobalt main.cpp screen_route.cpp)
 if(APPLE)
     set_target_properties(Kobalt PROPERTIES MACOSX_BUNDLE ON)
     set(runtime_asset_path "../Resources/assets")
@@ -209,7 +211,8 @@ endif()
 target_link_libraries(Kobalt PRIVATE kobalt-desktop kobalt-core)
 # The profile folder under Application Support follows the application name.
 target_compile_definitions(Kobalt PRIVATE KOBALT_PROFILE_NAME="${KOBALT_PROFILE_NAME}"
-    KOBALT_RUNTIME_ASSET_PATH="${runtime_asset_path}")
+    KOBALT_RUNTIME_ASSET_PATH="${runtime_asset_path}"
+    KOBALT_PREVIEW_BOOK="${KOBALT_ROOT}/tests/fixtures/trevelyans-type-tester.kepub.epub")
 set_target_properties(Kobalt PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")
 set(resources "${KOBALT_ROOT}/assets")
@@ -224,6 +227,21 @@ if(APPLE)
         VERBATIM)
     add_custom_target(kobalt-runtime-assets DEPENDS "${bundle_assets}/manifest.json")
     add_dependencies(Kobalt kobalt-runtime-assets)
+
+    # The app icon uses the reader's own SVG library, so it needs no other image tools.
+    add_executable(kobalt-icon icon.cpp)
+    target_include_directories(kobalt-icon SYSTEM PRIVATE "${KOBALT_TEST_DEPENDENCIES}/include")
+    target_link_libraries(kobalt-icon PRIVATE Qt6::Gui "${KOBALT_TEST_DEPENDENCIES}/lib/liblunasvg.a")
+    set(app_iconset "${CMAKE_CURRENT_BINARY_DIR}/Kobalt.iconset")
+    set(app_icon "${CMAKE_CURRENT_BINARY_DIR}/Kobalt.app/Contents/Resources/Kobalt.icns")
+    add_custom_command(OUTPUT "${app_icon}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/Kobalt.app/Contents/Resources"
+        COMMAND kobalt-icon "${resources}/kobalt-mac.svg" "${app_iconset}"
+        COMMAND iconutil -c icns -o "${app_icon}" "${app_iconset}"
+        DEPENDS kobalt-icon "${resources}/kobalt-mac.svg"
+        VERBATIM)
+    add_custom_target(kobalt-app-icon DEPENDS "${app_icon}")
+    add_dependencies(Kobalt kobalt-app-icon)
 endif()
 
 # Explicit compatibility checks do not run during ordinary desktop builds.
@@ -306,9 +324,9 @@ if(BUILD_TESTING)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
     set(headless_environment "QT_QPA_PLATFORM=minimal:enable_fonts:freetype" "QT_STYLE_OVERRIDE=Fusion" "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
     foreach(check illustratedNavigation printedPageNavigation viewportTransition viewportChanges imageViewer pageAnimationCompatibility pageAnimationDarkMode lightGestureFeedback lightGestureUnavailable lightDarkModeShortcut lightGestureFeedbackPersistence annotationDefaultView galleryWorkerFailure galleryIntegrity sameProcessReadersDoNotRecoverEachOther openingProgressStages standaloneOpeningPassageFollowsRequest standaloneHistorySourceKeys verticalJustification startup settingsKeepPendingLibrarySort libraryOnboarding libraryAbout reading restartFinishedBooks errors formattingWarning diagnostics storageDiagnostics scenarioCacheRemoval scenarioResultFile timingEvents features stylesheet bookmarks pinnedBookmarks customPinnedBookmarks resourceFolders bookmarkMerge annotations annotationModeFeedback annotationSelection annotationNotes quickAnnotations coordinateProbeSerialization annotationGripMenus annotationCrossPageDrag selectionCrossPageDrag annotationCrossPageOverlap annotationOverlap touchCursor touchCursorOutsideReader links inpageFootnotes footnoteHitTargets footnoteHighlightShapes revealedLinkPress linkDiscoveryStrip tappableLinks bookmarkCornerLinks
-            settingsTextPreviewPages androidPageAnimations annotationSectionBoundary themeChanges settingsLazyPages settingsSectionCaptions hybridCountsPages hybridColumnPairs hybridNavigateHandoff hybridReopensCounted engineMonitor engineMonitorSlowdown engineMonitorReading fastLocateText fastKosyncChoice fastConsecutiveChapterJumps fastFirstNavigateJump backgroundStyleSamplesYieldToReader fastSavedLists fastBookEnd fastProgressSurfaces settingsRendering percentageFormat headerFooterSizes headerFooterProgressTop headerFooterTicksHybrid headerFooterTicksNested headerFooterTicksMainText headerFooterChapterMode headerFooterBookStatus menuCountsPagesWithoutTurn headerFooterCountsWithoutTurn headerFooterSheetHidesWithLayout batteryPercentageOnly headerFooterDismissal settings settingsOpeningCover settingsSleepPrivacy sleepRandomStatusSelection settingsStandby settingsAutomaticOpening settingsAndroidBrightness settingsZenPage settingsFeatures settingsDebugMode settingsFeatureLists settingsZenMode settingsStylingSamples settingsCloseFonts settingsRestorePresets settingsRestoreBook settingsRestoreBookLast settingsPausedPresetCaption themeApplyProgress settingsTextPresetGallery settingsQuickTextPreset settingsTextPresetLatestChoice settingsTextPresetName settingsTextPresetLandscape settingChangesLogged publisherFontDefault fontPagingClearsCaptions interfaceFontSizeLimit kfFontVariants advancedText globalLayout columns fullWidthPanels dictionarySafeArea dictionaryRedraw dictionaryAppearance dictionaryEditing dictionaryBookSearch dictionaryBookSearchUnicode savedWords dictionaryDismissal pluginDefinitionOpensFirst pluginChoiceShowsCard pluginChoiceNotRemembered pluginDefinitionEntryKeepsDefinition pluginLateCardAddsChoice pluginEditAsksAgain pluginSilentOpensDictionary pluginErrorOpensDictionary pluginReplyAfterPageTurnDropped pluginSuspendCancelsLookup pluginCardDismissal pluginAnswerOpensFirst pluginAnswerFirstFallsBack pluginAnswerFirstTimeLimit pluginAnswerFirstTapWhileWaiting pluginAnswerFirstSuspended pluginAnswerFirstEdit pluginNoDirectoryUnchanged pluginListShowsStatuses pluginSwitchAppliesNextBook usePluginsOff pluginDeleteData pluginDataOnlyRow pluginSectionEmpty pluginSectionHidden opticalSize phoneFrame bookmarkRibbonSafeArea desktopControls deviceEmulation navigation swipeChoices pageSwipes buttonMapping buttonMappingActions buttonMappingFollowsRotation buttonMappingUnavailable largeToc chapterGroups contentsReturn mainTextBoundaries mainTextChapterAnchors mainTextSplitChapterEnd mainTextHybridRanges graphMode activity activityVisibility prototypeThemeKeys activityCopyNavigation activityAuthorCaption activityChartLabels activityDelete settingsChoicePopupDismissal largeInterfaceScale largeInterfaceScaleLongExit bookmarkReturn booxMenuDismissalRefresh booxRetirementFrame annotationTwoFingerTapConsumesWholeSequence annotationRightClickRejectsChords library libraryTextInheritance libraryGridRows libraryHold libraryScanningCaption libraryAtStart)
+            settingsTextPreviewPages softwarePageAnimations annotationSectionBoundary themeChanges settingsLazyPages settingsSectionCaptions hybridCountsPages hybridColumnPairs hybridNavigateHandoff hybridReopensCounted hybridFooterAfterMarginReflow engineMonitor engineMonitorSlowdown engineMonitorReading fastLocateText fastKosyncChoice fastConsecutiveChapterJumps fastFirstNavigateJump backgroundStyleSamplesYieldToReader fastSavedLists fastBookEnd fastProgressSurfaces settingsRendering percentageFormat headerFooterSizes menuBookProgress headerFooterProgressTop headerFooterTicksHybrid headerFooterTicksNested headerFooterTicksMainText headerFooterChapterMode headerFooterBookStatus menuCountsPagesWithoutTurn headerFooterCountsWithoutTurn headerFooterSheetHidesWithLayout batteryPercentageOnly headerFooterDismissal settings settingsOpeningCover settingsSleepPrivacy sleepRandomStatusSelection settingsStandby settingsAutomaticOpening settingsAndroidBrightness settingsZenPage settingsFeatures settingsDebugMode settingsFeatureLists settingsZenMode settingsStylingSamples settingsCloseFonts settingsRestorePresets settingsRestoreBook settingsRestoreBookLast settingsPausedPresetCaption themeApplyProgress settingsTextPresetGallery settingsQuickTextPreset settingsTextPresetLatestChoice settingsTextPresetName settingsTextPresetLandscape settingChangesLogged publisherFontDefault fontPagingClearsCaptions interfaceFontSizeLimit kfFontVariants advancedText globalLayout columns fullWidthPanels dictionarySafeArea dictionaryRedraw dictionaryAppearance dictionaryEditing dictionaryNestedLookup dictionaryBookSearch dictionaryBookSearchUnicode savedWords savedWordsLayout dictionaryDismissal pluginDefinitionOpensFirst pluginChoiceShowsCard pluginChoiceNotRemembered pluginDefinitionEntryKeepsDefinition pluginLateCardAddsChoice pluginEditAsksAgain pluginSilentOpensDictionary pluginErrorOpensDictionary pluginReplyAfterPageTurnDropped pluginSuspendCancelsLookup pluginCardDismissal pluginAnswerOpensFirst pluginAnswerFirstFallsBack pluginAnswerFirstTimeLimit pluginAnswerFirstTapWhileWaiting pluginAnswerFirstSuspended pluginAnswerFirstEdit pluginNoDirectoryUnchanged pluginListShowsStatuses pluginSwitchAppliesNextBook usePluginsOff pluginDeleteData pluginDataOnlyRow pluginSectionEmpty pluginSectionHidden opticalSize phoneFrame bookmarkRibbonSafeArea desktopProfileReset desktopControls deviceZoom openingFollowsPreviewScale liveTextSize deviceEmulation refreshPreview navigation swipeChoices pageSwipes buttonMapping buttonMappingActions buttonMappingFollowsRotation buttonMappingUnavailable largeToc chapterGroups contentsReturn mainTextBoundaries mainTextChapterAnchors mainTextSplitChapterEnd mainTextHybridRanges graphMode activity activityVisibility defaultIconTheme zenToolbarIconStyle prototypeThemeKeys activityCalendarDisplay activityCopyNavigation activityAuthorCaption activityChartLabels activityDelete settingsChoicePopupDismissal largeInterfaceScale largeInterfaceScaleLongExit bookmarkReturn booxMenuDismissalRefresh booxRetirementFrame annotationTwoFingerTapConsumesWholeSequence annotationRightClickRejectsChords library libraryTextInheritance libraryGridRows libraryHold libraryScanningCaption libraryAtStart)
         set(lane fast)
-        if(check MATCHES "^(fastLocateText|fastKosyncChoice|hybridCountsPages|hybridColumnPairs|hybridNavigateHandoff|hybridReopensCounted|fastSavedLists|fastBookEnd|fastProgressSurfaces|settingsRendering|settingsQuickTextPreset|headerFooterChapterMode|headerFooterTicksHybrid|headerFooterBookStatus|menuCountsPagesWithoutTurn|headerFooterCountsWithoutTurn|themeChanges|settingsSectionCaptions|settingsOpeningCover|settingsStylingSamples|settingsTextPresetGallery|settingsTextPresetName|settingsTextPresetLandscape|imageViewer|deviceEmulation|pageAnimationCompatibility|pageAnimationDarkMode|lightGestureFeedback|lightGestureUnavailable|lightDarkModeShortcut|lightGestureFeedbackPersistence|annotationDefaultView|sameProcessReadersDoNotRecoverEachOther|standaloneOpeningPassageFollowsRequest|standaloneHistorySourceKeys|verticalJustification|features|diagnostics|stylesheet|bookmarks|pinnedBookmarks|customPinnedBookmarks|resourceFolders|bookmarkMerge|annotations|annotationModeFeedback|annotationSelection|annotationNotes|quickAnnotations|coordinateProbeSerialization|annotationGripMenus|annotationCrossPageDrag|androidPageAnimations|annotationSectionBoundary|selectionCrossPageDrag|annotationCrossPageOverlap|annotationOverlap|touchCursor|touchCursorOutsideReader|links|inpageFootnotes|tappableLinks|bookmarkCornerLinks|headerFooterSizes|percentageFormat|batteryPercentageOnly|headerFooterDismissal|settings|settingsSleepPrivacy|publisherFontDefault|fontPagingClearsCaptions|advancedText|globalLayout|columns|fullWidthPanels|dictionarySafeArea|dictionaryRedraw|dictionaryAppearance|dictionaryEditing|dictionaryBookSearch|dictionaryBookSearchUnicode|savedWords|dictionaryDismissal|pluginDefinitionOpensFirst|pluginChoiceShowsCard|pluginChoiceNotRemembered|pluginDefinitionEntryKeepsDefinition|pluginLateCardAddsChoice|pluginEditAsksAgain|pluginSilentOpensDictionary|pluginErrorOpensDictionary|pluginReplyAfterPageTurnDropped|pluginSuspendCancelsLookup|pluginCardDismissal|pluginAnswerOpensFirst|pluginAnswerFirstFallsBack|pluginAnswerFirstTimeLimit|pluginAnswerFirstTapWhileWaiting|pluginAnswerFirstSuspended|pluginAnswerFirstEdit|pluginNoDirectoryUnchanged|pluginListShowsStatuses|pluginSwitchAppliesNextBook|usePluginsOff|pluginDeleteData|pluginDataOnlyRow|pluginSectionEmpty|pluginSectionHidden|opticalSize|bookmarkRibbonSafeArea|desktopControls|navigation|swipeChoices|pageSwipes|buttonMapping|buttonMappingActions|buttonMappingFollowsRotation|buttonMappingUnavailable|largeToc|chapterGroups|mainTextBoundaries|mainTextChapterAnchors|mainTextSplitChapterEnd|mainTextHybridRanges|graphMode|settingsChoicePopupDismissal|largeInterfaceScale|largeInterfaceScaleLongExit|bookmarkReturn|booxMenuDismissalRefresh|booxRetirementFrame|library|libraryTextInheritance|libraryGridRows|libraryHold|libraryScanningCaption|libraryAtStart)$")
+        if(check MATCHES "^(fastLocateText|fastKosyncChoice|hybridCountsPages|hybridColumnPairs|hybridNavigateHandoff|hybridReopensCounted|hybridFooterAfterMarginReflow|fastSavedLists|fastBookEnd|fastProgressSurfaces|settingsRendering|settingsQuickTextPreset|headerFooterChapterMode|headerFooterTicksHybrid|headerFooterBookStatus|menuCountsPagesWithoutTurn|headerFooterCountsWithoutTurn|themeChanges|settingsSectionCaptions|settingsOpeningCover|settingsStylingSamples|settingsTextPresetGallery|settingsTextPresetName|settingsTextPresetLandscape|imageViewer|deviceEmulation|refreshPreview|pageAnimationCompatibility|pageAnimationDarkMode|lightGestureFeedback|lightGestureUnavailable|lightDarkModeShortcut|lightGestureFeedbackPersistence|annotationDefaultView|sameProcessReadersDoNotRecoverEachOther|standaloneOpeningPassageFollowsRequest|standaloneHistorySourceKeys|verticalJustification|features|diagnostics|stylesheet|bookmarks|pinnedBookmarks|customPinnedBookmarks|resourceFolders|bookmarkMerge|annotations|annotationModeFeedback|annotationSelection|annotationNotes|quickAnnotations|coordinateProbeSerialization|annotationGripMenus|annotationCrossPageDrag|softwarePageAnimations|annotationSectionBoundary|selectionCrossPageDrag|annotationCrossPageOverlap|annotationOverlap|touchCursor|touchCursorOutsideReader|links|inpageFootnotes|tappableLinks|bookmarkCornerLinks|headerFooterSizes|menuBookProgress|percentageFormat|batteryPercentageOnly|headerFooterDismissal|settings|settingsSleepPrivacy|publisherFontDefault|fontPagingClearsCaptions|advancedText|globalLayout|columns|fullWidthPanels|dictionarySafeArea|dictionaryRedraw|dictionaryAppearance|dictionaryEditing|dictionaryNestedLookup|dictionaryBookSearch|dictionaryBookSearchUnicode|savedWords(Layout)?|dictionaryDismissal|pluginDefinitionOpensFirst|pluginChoiceShowsCard|pluginChoiceNotRemembered|pluginDefinitionEntryKeepsDefinition|pluginLateCardAddsChoice|pluginEditAsksAgain|pluginSilentOpensDictionary|pluginErrorOpensDictionary|pluginReplyAfterPageTurnDropped|pluginSuspendCancelsLookup|pluginCardDismissal|pluginAnswerOpensFirst|pluginAnswerFirstFallsBack|pluginAnswerFirstTimeLimit|pluginAnswerFirstTapWhileWaiting|pluginAnswerFirstSuspended|pluginAnswerFirstEdit|pluginNoDirectoryUnchanged|pluginListShowsStatuses|pluginSwitchAppliesNextBook|usePluginsOff|pluginDeleteData|pluginDataOnlyRow|pluginSectionEmpty|pluginSectionHidden|opticalSize|bookmarkRibbonSafeArea|desktopControls|navigation|swipeChoices|pageSwipes|buttonMapping|buttonMappingActions|buttonMappingFollowsRotation|buttonMappingUnavailable|largeToc|chapterGroups|mainTextBoundaries|mainTextChapterAnchors|mainTextSplitChapterEnd|mainTextHybridRanges|graphMode|settingsChoicePopupDismissal|largeInterfaceScale|largeInterfaceScaleLongExit|bookmarkReturn|booxMenuDismissalRefresh|booxRetirementFrame|library|libraryTextInheritance|libraryGridRows|libraryHold|libraryScanningCaption|libraryAtStart)$")
             set(lane integration)
         endif()
         set(test_timeout 30)
@@ -488,13 +506,13 @@ if(BUILD_TESTING)
             settingsOrientationHandoff exactRotationLock rotationRoundTripKeepsReadingResponsive sleepRequestFreezesOrientationBeforeHandoff closePublishesHeldOrientationBeforeBackgroundPaint
             closeRestoresOrientationBeforeBackgroundPaint rotationOwnership readerUsesSelectedSleepScreen
             closedReaderDoesNotSaveSleepScreen usbDoesNotSaveSleepScreen sleepScreenFollowsDecimalPercentages usbSavesBeforeReleaseWithinDeadline persistedSleepScreenRejectsStaleAndDamagedFrames
-            homeSleepScreenRequiresUnambiguousLastBook nativeOpeningStatus
+            homeSleepScreenRequiresUnambiguousLastBook homeSleepScreenSkipsUnreadBook homeSleepScreenSkipsFinishedBook nativeOpeningStatus
             sleepScreenUpdatesWhilePluggedIn sleepWidgetsKeepTimeAcrossSessionTimeout sleepWidgetsUseLocalDay sleepWidgetsUseSavedDay sleepPowerOffWithoutCoverKeepsDesign sleepRandomStatusUntilWake sleepCustomPowerOffUsesItsOwnLook sleepCustomPowerOffRedrawsItsWallpaper sleepCustomEditorShowsTheCover activityCoverReplacement sleepKobaltFolderStaysOutOfNickelLibrary sleepPrivateBookOverridesEveryDesign sleepPrivateBookRetainsNeutralFrameWhenHandoffFails sleepPrivatePreviewsHideBookPixels sleepPrivateBookCloseSavesAnonymousDesign sleepScreenDimsOnlyItsOwnedPage sleepTilesRepaintOnlyTheirArea sleepDesignsRepaintOnlyTheirStatus sleepPillOmitsUnknownProgress sleepMetadataStaysInsideItsLayout sleepLetterPreservesLiteralPlaceholders sleepBackdropsUsePortrait sleepHandoffKeepsPortraitDirection sleepRefreshUsesDisplayedContent sleepClassifiesReaderOverlay
             sleepSnapshotMatchesTheDisplayedPage
             sleepSnapshotReplacesEachClockWithoutChangingTheReadingPage sleepTimeLeftUsesHoursAboveTwoHours sleepTimeLeftApproximate timeRemainingFormatShared
             sleepScreenDefaultsMigrateOnce sleepPngOverlaysUseEitherFolder sleepNativePreviewFollowsSettings sleepSettingsShowWhereToAddPngs sleepGalleryCancelsInterruptedPresses sleepGreetingEditor sleepOverlayUsesTheDimmedPage sleepCoverFitsWithoutCroppingOrDimming
             sleepCoverDecodingIsBoundedAndHonorsSourceCancellation wifiStatus readingTimeStatsVisibility readingTimeStatus remoteKeyActivityRequiresActiveReading
-            textPresetsWithoutOpeningWait panelsAfterBackgroundWork closeWithoutWaitingForHost finishChoiceSurvivesSleepAndRequiresActiveReader finishPromptPersistence progressPercentagesAgree kosyncAccountGating kosyncSignInValidation kosyncOpening kosyncNetwork kosyncBackgroundWifi kosyncWifiRelease kosyncMoments minuteClock clockRestsWithoutConsumers clockAsksPaceForTimeLeft liveBatteryIndicators turnSkipsHiddenControls idleTimers readerStandbySetting wifiPowerSaver wifiPowerSaverAtSleep kosyncManualToolbar kosyncManualConnection kosyncDialogResume kosyncInvalidPosition kosyncFailure kosyncMissingProgress kosyncMetadata kosyncPasswordSleep kosyncSleepSavesSyncTime kosyncPause kosyncFinal nativeProgressWaitsForSleep appearanceRetryCooldown closeWithUnusableSettings recoveryNoticeAfterFirstPage benchmarkNoticeAfterRun activityBatchesAndLowBattery shutdownFinalSave developmentOptions developmentStateReports annotationExportHandoff annotationExportOwnerDestruction
+            textPresetsWithoutOpeningWait panelsAfterBackgroundWork closeWithoutWaitingForHost finishChoiceSurvivesSleepAndRequiresActiveReader finishPromptPersistence progressPercentagesAgree kosyncAccountGating kosyncSignInValidation kosyncOpening kosyncAutoApplyForward kosyncNetwork kosyncBackgroundWifi kosyncWifiRelease kosyncMoments minuteClock clockRestsWithoutConsumers clockAsksPaceForTimeLeft liveBatteryIndicators headerFooterSlotOptions turnSkipsHiddenControls idleTimers readerStandbySetting wifiPowerSaver wifiPowerSaverAtSleep kosyncManualToolbar kosyncManualConnection kosyncDialogResume kosyncInvalidPosition kosyncFailure kosyncMissingProgress kosyncMetadata kosyncPasswordSleep kosyncSleepSavesSyncTime kosyncPause kosyncFinal nativeProgressWaitsForSleep appearanceRetryCooldown closeWithUnusableSettings automaticUpdateOnOpen recoveryNoticeAfterFirstPage benchmarkNoticeAfterRun activityBatchesAndLowBattery shutdownFinalSave developmentOptions developmentStateReports annotationExportHandoff annotationExportOwnerDestruction
             progressChoiceKeepAndGo progressChoiceWaitsForSettings progressChoiceWaitsForBookmarks
             finishedSyncWithoutPositionKeepsLocalReading
             progressChoiceForOlderAlert progressChoiceUnavailablePosition
@@ -571,7 +589,7 @@ if(BUILD_TESTING)
         "${KOBALT_ROOT}/platforms/kobo/common/native_font_scale.cpp")
     set_target_properties(kobalt-power-screen-tests PROPERTIES ENABLE_EXPORTS ON)
     target_compile_definitions(kobalt-power-screen-tests PRIVATE KOBALT_TEST_ASSET_ROOT="${KOBALT_ASSETS}"
-        KOBALT_CONFIG_DIR="/unused" KOBALT_SYSTEM_FONT_DIRECTORY="")
+        KOBALT_CONFIG_DIR="." KOBALT_SYSTEM_FONT_DIRECTORY="")
     target_link_libraries(kobalt-power-screen-tests PRIVATE kobalt-desktop kobalt-core Qt6::Test Qt6::GuiPrivate)
     target_compile_options(kobalt-power-screen-tests PRIVATE -Wall -Wextra -Werror)
     add_dependencies(kobalt-tests kobalt-power-screen-tests)
@@ -600,7 +618,8 @@ if(BUILD_TESTING)
             connectedModalFooter
             modalListDividers
             libraryActionButtons
-            libraryAbout
+            libraryPressKeepsBookIdentity
+            libraryAbout libraryUpdateSettings
             libraryFolderPicker
             libraryScanCaption
             libraryThemeSurface
@@ -746,10 +765,10 @@ if(BUILD_TESTING)
             target_compile_definitions(kobalt-${name}-tests PRIVATE
                 KOBALT_TEST_ASSET_ROOT="${KOBALT_ASSETS}" KOBALT_FONT_DIRECTORY="${KOBALT_ASSETS}/fonts"
                 KOBALT_INSTALLED_FONTS)
-            if(check MATCHES "^(vertical_spacing|large_toc|links|chapter_parity|page_estimate|bookmark_session|document_cache)$")
+            if(check MATCHES "^(vertical_spacing|large_toc|links|search|chapter_parity|page_estimate|bookmark_session|document_cache)$")
                 target_compile_definitions(kobalt-${name}-tests PRIVATE KOBALT_TEST_ZIP="${KOBALT_TEST_ZIP}")
             endif()
-            if(check MATCHES "^(search|reading_book)$")
+            if(check MATCHES "^(search|reading_book|legacy_profiles)$")
                 target_compile_definitions(kobalt-${name}-tests PRIVATE KOBALT_TEST_FIXTURES="${KOBALT_ROOT}/tests/fixtures")
             endif()
             if(check STREQUAL "custom_pins")
@@ -812,7 +831,7 @@ if(BUILD_TESTING)
             kobalt_add_regression(${group}.${name} "${executable}" "${arguments}" ${test_timeout} "${group};${lane}")
         endforeach()
     endfunction()
-    kobalt_regressions(model storage_assets android_assets android_light profile_storage record_writer main_thread reading_history bookmark_store custom_pins highlight_store annotation_database appearance_settings text_presets header_footer
+    kobalt_regressions(model storage_assets android_assets android_light profile_storage legacy_profiles record_writer main_thread reading_history bookmark_store custom_pins highlight_store annotation_database appearance_settings text_presets header_footer
         resource_cache reading_pace reading_speed engine_activity
         local_resources zip_resource diagnostics crash_reports dictionary_store image_damage page_pixels
         logical_word_counter brightness_gesture qt_compat page_refresh_regions screen_refresh plain_archive reading_progress
@@ -853,22 +872,22 @@ if(BUILD_TESTING)
         "kosync:^(lifecycle\\.(kosync.*|wifi.*)|desktop\\.(fastKosyncChoice|kosyncChoice|syncChoiceView)|model\\.(kosync|sync-coordinator)|component\\.kosync-ui|platform\\.native-sync-network)$"
         "keyboard:^ui\\.widgetKeyboard.*$"
         "brightness:^(desktop\\.lightGesture.*|lifecycle\\.lightReplacesDefaultMenu|model\\.(brightness-gesture|android-light))$"
-        "dictionary:^(desktop\\.(dictionary.*|savedWords|plugin.*)|model\\.(dictionary-store|saved-words|plugin-.*|lua-runtime)|platform\\.nickel-dictionary-selection)$"
+        "dictionary:^(desktop\\.(dictionary.*|savedWords(Layout)?|plugin.*)|model\\.(dictionary-store|saved-words|plugin-.*|lua-runtime)|platform\\.nickel-dictionary-selection)$"
         "images:^(desktop\\.imageViewer|engine\\.(image-proportions|svg-limits)|resource\\.image-policy)$"
         "viewport:^(platform\\.reader-orientation|desktop\\.(viewport.*|bookmarkRibbonSafeArea|fullWidthPanels)|engine\\.alternate-layout|lifecycle\\.(rotationOwnership|settingsOrientationHandoff|exactRotationLock|rotationRoundTripKeepsReadingResponsive|sleepRequestFreezesOrientationBeforeHandoff|close.*Orientation.*)|ui\\.libraryCanvasFollowsViewport|model\\.touch-rotation)$"
-        "display:^(platform\\.page-(animation|transition-native)|desktop\\.(pageAnimationCompatibility|pageAnimationDarkMode|androidPageAnimations|boox.*)|ui\\.(pageTurnFrames|boox.*|libraryThemeSurface|.*Paints.*|openingFirstPaintCallback|openingLogoSplash|openingCoverDamage|openingCoverDisabled|openingMessages|openingHandoffLayout|continuationHintClears|hidingSelectionMenuKeepsDamageCompact|keyboardDamageStaysApartFromEditor|navigationPressKeepsDamageInItsTab|navigationRefreshKeepsOverlayAndPanelPolicies)|model\\.(screen-refresh|page-refresh-regions|image-damage|page-pixels)|lifecycle\\.(appearanceOpeningDoesNotRepaintToolbar|navigationDismissalWaitsForPanel))$"
-        "chrome:^(lifecycle\\.(readingTimeStatsVisibility|layoutTimeEndsWhenWholeBookIsReady|readingTimeStatus|liveBatteryIndicators|clock.*|minuteClock|idleTimers|timeRemainingFormatShared|exit.*|closeGuard.*)|model\\.header-footer|desktop\\.(headerFooter.*|menuCountsPagesWithoutTurn|percentageFormat|batteryPercentageOnly|largeInterfaceScale.*|desktopControls)|ui\\.(chapterPageSurvivesLongTitles|batteryTextAlignment|readingStripChangesLeaveBodyUnpainted))$"
+        "display:^(platform\\.page-(animation|transition-native)|desktop\\.(pageAnimationCompatibility|pageAnimationDarkMode|softwarePageAnimations|refreshPreview|boox.*)|ui\\.(pageTurnFrames|boox.*|libraryThemeSurface|.*Paints.*|openingFirstPaintCallback|openingLogoSplash|openingCoverDamage|openingCoverDisabled|openingMessages|openingHandoffLayout|continuationHintClears|hidingSelectionMenuKeepsDamageCompact|keyboardDamageStaysApartFromEditor|navigationPressKeepsDamageInItsTab|navigationRefreshKeepsOverlayAndPanelPolicies)|model\\.(screen-refresh|page-refresh-regions|image-damage|page-pixels)|lifecycle\\.(appearanceOpeningDoesNotRepaintToolbar|navigationDismissalWaitsForPanel))$"
+        "chrome:^(lifecycle\\.(readingTimeStatsVisibility|layoutTimeEndsWhenWholeBookIsReady|readingTimeStatus|liveBatteryIndicators|headerFooterSlotOptions|clock.*|minuteClock|idleTimers|timeRemainingFormatShared|exit.*|closeGuard.*)|model\\.header-footer|desktop\\.(headerFooter.*|menuBookProgress|menuCountsPagesWithoutTurn|percentageFormat|batteryPercentageOnly|largeInterfaceScale.*|desktopControls|deviceZoom|openingFollowsPreviewScale|liveTextSize)|ui\\.(chapterPageSurvivesLongTitles|batteryTextAlignment|readingStripChangesLeaveBodyUnpainted))$"
         "library:^(desktop\\.(library.*|resourceFolders|restartFinishedBooks)|ui\\.library.*|model\\.library)$"
         "input:^(ui\\.(paged.*|pageTurnTapFilter|pageTurnFilterSeparatesInputClocks|hold.*|fontHoldCancellation|canvas.*|cancelledCanvasTouchRestoresSlider|listPressFeedback|optionAndSwatchPressFeedback)|desktop\\.(navigation|swipeChoices|pageSwipes|buttonMapping|buttonMappingActions|buttonMappingFollowsRotation|buttonMappingUnavailable|largeToc|chapterGroups|contentsReturn|mainTextBoundaries|mainTextChapterAnchors|mainTextSplitChapterEnd|illustratedNavigation|printedPageNavigation|hardwarePageButtons\\..*|wordSelection\\..*|touchCursor.*|annotationTwoFingerTapConsumesWholeSequence|annotationRightClickRejectsChords)|lifecycle\\.(pageTurnTimingIgnoresNoopNavigation|pageButtonsAfterTouchUseDeliveryTime|pageFrameDuringHold|pageImageDuringHold|pageGestureBurstIgnoresRapidTurns|remoteKeyActivityRequiresActiveReading))$"
         "links:^(desktop\\.(links|inpageFootnotes|footnote.*|revealedLinkPress|linkDiscoveryStrip|tappableLinks|bookmarkCornerLinks)|engine\\.(links|search|word-selection)|lifecycle\\.(staleSearchReplyIgnored|searchScopesAndPagination|searchSurvivesReflow|searchHighlightClearsOnReflow))$"
         "annotations:^(desktop\\.(annotation.*|quickAnnotations|bookmark.*|fastSavedLists|pinnedBookmarks|customPinnedBookmarks|coordinateProbeSerialization|selectionCrossPageDrag)|ui\\.(annotation.*|noteEditor.*|marksSortingAndAnnotationRows)|lifecycle\\.(annotation.*|closeWithPendingBookmark)|model\\.(bookmark-store|custom-pins|highlight-store|annotation-database|annotation-draft)|session\\.(bookmark|highlight)-session|engine\\.source-index)$"
         "fonts:^(desktop\\.(publisherFontDefault|fontPagingClearsCaptions|interfaceFontSizeLimit|kfFontVariants|opticalSize)|ui\\.fontSelectionDoesNotToggle|model\\.font-axes|platform\\.(font-sources|system-fonts)|resource\\.resource-provider)$"
-        "progress:^(desktop\\.(graphMode|activity.*|mainTextHybridRanges|fastBookEnd|fastFirstNavigateJump|fastProgressSurfaces|hybridCountsPages|hybridColumnPairs|hybridNavigateHandoff|hybridReopensCounted)|lifecycle\\.(activityCoverReplacement|progress.*|hybridTurnPreparationDuringExit|finish.*|developmentOptions|nativeProgressWaitsForSleep)|model\\.(reading-activity|reading-pace|reading-speed|reading-progress|chapter-progress|logical-word-counter)|engine\\.(document-word-count|large-toc)|platform\\.(native-progress|nickel-reading-pace-cache))$"
-        "storage:^(model\\.(storage-assets|android-assets|profile-storage|record-writer|main-thread|save-wait|reading-history)|session\\.reading-book|lifecycle\\.(closeWaitsFor.*|closeWritesPositionBeforeNativeTime|closeWithoutWaitingForHost|slowCloseSave|sleepCancelsPendingExit|preSleepCloseAcknowledgedAfterWake|retryFailedSaveAfterWake|closeRetriesRequiredNativeSaves|closeWithUnusableSettings|sleepWritesPositionBeforeNativeTime|background.*|standaloneReadingHistory|revokedNativeDrainRetainsLocalSave|quitAfterFailedLocalSaveRetry|appearanceRetryCooldown|recoveryNoticeAfterFirstPage|activityBatchesAndLowBattery)|desktop\\.(sameProcessReadersDoNotRecoverEachOther|standaloneHistorySourceKeys)|platform\\.nickel-(event|reading)-save)$"
+        "progress:^(desktop\\.(graphMode|activity.*|mainTextHybridRanges|fastBookEnd|fastFirstNavigateJump|fastProgressSurfaces|hybridCountsPages|hybridColumnPairs|hybridNavigateHandoff|hybridReopensCounted|hybridFooterAfterMarginReflow)|lifecycle\\.(activityCoverReplacement|progress.*|hybridTurnPreparationDuringExit|finish.*|developmentOptions|nativeProgressWaitsForSleep)|model\\.(reading-activity|reading-pace|reading-speed|reading-progress|chapter-progress|logical-word-counter)|engine\\.(document-word-count|large-toc)|platform\\.(native-progress|nickel-reading-pace-cache))$"
+        "storage:^(model\\.(storage-assets|android-assets|profile-storage|legacy-profiles|record-writer|main-thread|save-wait|reading-history)|session\\.reading-book|lifecycle\\.(closeWaitsFor.*|closeWritesPositionBeforeNativeTime|closeWithoutWaitingForHost|slowCloseSave|sleepCancelsPendingExit|preSleepCloseAcknowledgedAfterWake|retryFailedSaveAfterWake|closeRetriesRequiredNativeSaves|closeWithUnusableSettings|sleepWritesPositionBeforeNativeTime|background.*|standaloneReadingHistory|revokedNativeDrainRetainsLocalSave|quitAfterFailedLocalSaveRetry|appearanceRetryCooldown|automaticUpdateOnOpen|recoveryNoticeAfterFirstPage|activityBatchesAndLowBattery)|desktop\\.(sameProcessReadersDoNotRecoverEachOther|standaloneHistorySourceKeys|desktopProfileReset)|platform\\.nickel-(event|reading)-save)$"
         "sleep:^(lifecycle\\.(sleep.*|readerStandbySetting|readerUsesSelectedSleepScreen|closedReaderDoesNotSaveSleepScreen|usb.*|persistedSleepScreen.*|homeSleepScreen.*|pageTurnsResumeWhenReaderIsShownAfterSleep|shutdownFinalSave.*|teardownRemovesApplicationFilter)|platform\\.(shutdown|sleep-persistence|kobo-power-screen|usb-removal|native-lifecycle)|desktop\\.(deviceEmulation|sleepRandomStatusSelection)|model\\.engine-activity)$"
         "diagnostics:^(model\\.(diagnostics|crash-reports)|desktop\\.(engineMonitor|engineMonitorSlowdown|engineMonitorReading|fastConsecutiveChapterJumps|diagnostics|storageDiagnostics|settingChangesLogged)|lifecycle\\.developmentStateReports|platform\\.standby-(input|diagnostics))$"
         "kobo:^(platform\\.(startup-recovery|native-startup-wait|screensaver-loader|native-dialog-overlay|nickel-.*)|lifecycle\\.nativeOpeningStatus|model\\.qt-compat)$"
-        "settings:^(desktop\\.(settings.*|backgroundStyleSamplesYieldToReader|lightDarkModeShortcut|pluginListShowsStatuses|pluginSwitchAppliesNextBook|usePluginsOff|pluginDeleteData|pluginDataOnlyRow|pluginSection.*|themeChanges|themeApplyProgress|prototypeThemeKeys)|lifecycle\\.(settingsTeardownReleasesConfirmation|settingsChoiceSheetReusesRows|settingsFontSheetReusesRows|interfaceFontSections|settingsChoiceFitsAfterResize|appearance.*|textPresetsWithoutOpeningWait|panelsAfterBackgroundWork|uneditedPanelTransitions|overflowClosesCurrentPanel|turnSkipsHiddenControls)|model\\.(appearance-settings|text-presets|style-sample-cache|preview-store)|component\\.(ui|acknowledgments)|ui\\.(openingCoverDisabled|regularIconWeight|connectedModalFooter|modalFitsCompletedContentsOnShow|modalListDividers|modalClosesOnBackdropOnly|choiceSheetListFillsCard|paletteSwitchKeepsSheetColors))$"
+        "settings:^(desktop\\.(settings.*|backgroundStyleSamplesYieldToReader|lightDarkModeShortcut|pluginListShowsStatuses|pluginSwitchAppliesNextBook|usePluginsOff|pluginDeleteData|pluginDataOnlyRow|pluginSection.*|themeChanges|themeApplyProgress|defaultIconTheme|zenToolbarIconStyle|prototypeThemeKeys)|lifecycle\\.(settingsTeardownReleasesConfirmation|settingsChoiceSheetReusesRows|settingsFontSheetReusesRows|interfaceFontSections|settingsChoiceFitsAfterResize|appearance.*|textPresetsWithoutOpeningWait|panelsAfterBackgroundWork|uneditedPanelTransitions|overflowClosesCurrentPanel|turnSkipsHiddenControls)|model\\.(appearance-settings|text-presets|style-sample-cache|preview-store)|component\\.(ui|acknowledgments)|ui\\.(openingCoverDisabled|regularIconWeight|connectedModalFooter|modalFitsCompletedContentsOnShow|modalListDividers|modalClosesOnBackdropOnly|choiceSheetListFillsCard|paletteSwitchKeepsSheetColors))$"
         "layout:^(engine\\..*|corpus\\..*|desktop\\.(columns|globalLayout|advancedText|verticalJustification|stylesheet)|model\\.layout-(cache|compatibility))$"
         "reading:^(desktop\\.(startup|reading|openingProgressStages|standaloneOpeningPassageFollowsRequest|errors|formattingWarning|features)|lifecycle\\.preloadedBookOpensWithFreshHost|ui\\.openingCover(Layout|Upgrade|Disabled)|session\\.reader-session|model\\.(local-resources|zip-resource|resource-cache|plain-archive))$"
         "build:^build\\..*$")
@@ -893,7 +912,9 @@ if(BUILD_TESTING)
         get_test_property(${test} LABELS labels)
         if("lifecycle" IN_LIST labels OR (test_area STREQUAL "annotations" AND "desktop" IN_LIST labels)
             OR test MATCHES "^(desktop[.](startup|reading)|ui[.]openingLogoSplash)$"
-            OR area_name MATCHES "^session[.](highlight|reader)-session$")
+            OR area_name MATCHES "^session[.](highlight|reader)-session$"
+            # These engine checks include cases that only an instrumented engine reports.
+            OR test MATCHES "^engine[.](epub-compatibility|image-proportions|document-cache)$")
             set_property(TEST ${test} APPEND PROPERTY LABELS sanitize)
         endif()
         if(NOT test_area IN_LIST labels)
@@ -916,8 +937,8 @@ if(BUILD_TESTING)
             -P "${KOBALT_ROOT}/platforms/validation-record.cmake"
         DEPENDS kobalt-desktop-tests USES_TERMINAL VERBATIM)
     # Timings come from one process at a time; KOBALT_PERF_FILTER and
-    # KOBALT_PERF_REPETITIONS narrow or lengthen a run. taskpolicy keeps the
-    # process on one kind of core, so repeated runs agree.
+    # KOBALT_PERF_REPETITIONS narrow or lengthen a run. macOS taskpolicy reduces
+    # scheduling variation. Linux --perf sets affinity before starting Qt.
     set(perf_executable "$<TARGET_FILE:kobalt-desktop-tests>")
     set(perf_arguments "--perf;${CMAKE_BINARY_DIR}/perf/perf.json")
     if(APPLE)

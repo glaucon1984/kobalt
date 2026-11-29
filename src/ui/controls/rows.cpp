@@ -22,6 +22,7 @@ public:
     ControlIcon icon{};
     bool hasIcon = false;
     bool optical = false;
+    bool centerLine = false;
 
     int iconInset() const
     {
@@ -32,7 +33,7 @@ public:
 protected:
     void paintEvent(QPaintEvent *event) override
     {
-        if (!optical) {
+        if (!optical && !centerLine) {
             PrivateTextLabel::paintEvent(event);
             return;
         }
@@ -40,6 +41,20 @@ protected:
         painter.setFont(font());
         const auto ink = palette().color(QPalette::WindowText);
         painter.setPen(ink);
+        if (centerLine && !hasIcon) {
+            // Use the font's line box so the baseline stays fixed for every word.
+            const int baseline =
+                    (height() - interfaceLineHeight(font())) / 2 + interfaceLineAscent(font());
+            if (needsPrivateText(text(), font())) {
+                const auto rendered = renderPrivateText(text(), font());
+                painter.drawImage(QPoint(0, baseline + rendered.origin.y()),
+                                  tintedPrivateText(rendered.image, ink));
+            } else {
+                const auto bounds = painter.fontMetrics().tightBoundingRect(text());
+                painter.drawText(QPoint(-bounds.left(), baseline), text());
+            }
+            return;
+        }
         const int side = fontMetrics().height();
         const int center = alignment().testFlag(Qt::AlignBottom)
                 ? height() - interfaceLineHeight(font()) / 2
@@ -251,6 +266,18 @@ void ListRow::setLabelFont(PrivateTextLabel *label, int index, const QFont &font
     syncLabelStyles();
 }
 
+void ListRow::setTitleFont(const QFont &font)
+{
+    setLabelFont(title, 0, font);
+}
+
+void ListRow::setTitleLineCentered(bool enabled)
+{
+    auto *label = static_cast<RowTitle *>(title);
+    label->centerLine = enabled;
+    label->update();
+}
+
 void ListRow::setDetailFont(const QFont &font)
 {
     setLabelFont(detail, 1, font);
@@ -456,9 +483,6 @@ void ListRow::arrange()
     title->setGeometry(start, top, textWidth, lineHeight);
     title->setText(title->elidedText(titleText, qMax(0, textWidth - titleInset)));
     int y = top + titleGap + lineHeight;
-    detail->setVisible(!detailText.isEmpty());
-    caption->setVisible(!captionText.isEmpty());
-    note->setVisible(noteLines > 0 && !noteText.isEmpty());
     for (const auto &item : { qMakePair(detail, detailText), qMakePair(note, noteText),
                               qMakePair(caption, captionText) }) {
         if (item.first == note) {
@@ -481,14 +505,17 @@ void ListRow::arrange()
         item.first->setText(count > 1 ? item.second
                                       : item.first->elidedText(item.second, item.first->width()));
     }
-    leading->setVisible(!hasLeadingIcon && !leadingText.isEmpty());
+    detail->setVisible(!detailText.isEmpty());
+    caption->setVisible(!captionText.isEmpty());
+    note->setVisible(noteLines > 0 && !noteText.isEmpty());
     leading->setText(leadingText);
     leading->setGeometry(contentsMargins().left() + metrics::list::inset, 0, lead,
                          height() - metrics::control::border);
-    trailing->setVisible(trailingCaption != nullptr);
+    leading->setVisible(!hasLeadingIcon && !leadingText.isEmpty());
     trailing->setText(trailingCaption ? trailingCaption->text : QString());
     trailing->setGeometry(qMax(start, end - trail), top, qMax(0, qMin(trail, end - start)),
                           lineHeight);
+    trailing->setVisible(trailingCaption != nullptr);
     if (action) {
         const QPoint origin = action->parentWidget() == this ? QPoint() : pos();
         action->setGeometry(origin.x() + width() - metrics::chrome::cellWidth, origin.y(),

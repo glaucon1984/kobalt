@@ -571,27 +571,25 @@ bool EngineDocument::measureChapterPlaces(const std::function<bool()> &current) 
     const auto list = chapters();
     const auto graph = chapterGraph();
     const int total = list.size() + graph.size();
-    // One file in one step: a page turn waits for the step that runs.
-    int files = 1;
-    while (done < total && files > 0) {
+    const auto positionAt = [&](int i) -> const QString & {
+        return i < list.size() ? list[i].position : graph[i - list.size()].position;
+    };
+    // Read at most one file per idle step. Several TOC entries can share it.
+    while (done < total) {
         if (current && !current())
             return true;
-        const auto &position =
-                done < list.size() ? list[done].position : graph[done - list.size()].position;
+        const auto &position = positionAt(done);
         const int item = spineItemIndex(position);
-        // The text on the screen has a layout to count from.
         if (item < 0 || item >= spineItemCount_ || (item >= windowFirst_ && item <= windowLast_)
             || source_->textFractions.contains(position)) {
             ++done;
             continue;
         }
-        textFraction(item, position, false, current);
-        // Retry this place after an interruption. textFraction keeps no
-        // partial result, and its reads and parser check between chunks.
-        if (current && !current())
+        const int end = cacheChapterTextFractions(item, done, total, positionAt, current);
+        if (end == done)
             return true;
-        ++done;
-        --files;
+        done = end;
+        break;
     }
     return done < total;
 }
@@ -1087,7 +1085,7 @@ bool EngineDocument::extendSlice()
     return true;
 }
 
-bool EngineDocument::layoutSlice(int first, int forcedEnd)
+bool EngineDocument::layoutSlice(int first, int forcedEnd, int extra)
 {
     EngineSlowdownScope slowdown(true, sliceInterrupt_);
     if (!engine_ || !slices())
@@ -1096,7 +1094,7 @@ bool EngineDocument::layoutSlice(int first, int forcedEnd)
     timer.start();
     sliceFirst_ = qMax(0, first);
     sliceForcedEnd_ = forcedEnd > sliceFirst_ ? forcedEnd : 0;
-    sliceExtra_ = 0;
+    sliceExtra_ = extra;
     searchText_.reset();
     sourceIndex_.reset();
     cache_.clear();
@@ -1137,7 +1135,7 @@ bool EngineDocument::enterNextSlice(const std::function<bool()> &current)
         const auto damage = damage_;
         const auto sourceIndex = sourceIndex_;
         const auto searchText = searchText_;
-        sliceHistory_.append({ sliceFirst_, sliceForcedEnd_ });
+        sliceHistory_.append({ sliceFirst_, sliceForcedEnd_, sliceExtra_ });
         bool done = false;
         {
             const StopCheck check(current);
@@ -1170,7 +1168,7 @@ bool EngineDocument::enterNextSlice(const std::function<bool()> &current)
         }
         // The layout could not come back: lay out the slice again. This
         // does not stop.
-        if (!layoutSlice(first, forced))
+        if (!layoutSlice(first, forced, extra))
             return false;
         go(qBound(0, shown, qMax(0, pages() - 1)));
         return false;
@@ -1178,7 +1176,7 @@ bool EngineDocument::enterNextSlice(const std::function<bool()> &current)
 #else
     Q_UNUSED(current);
 #endif
-    sliceHistory_.append({ sliceFirst_, sliceForcedEnd_ });
+    sliceHistory_.append({ sliceFirst_, sliceForcedEnd_, sliceExtra_ });
     if (!layoutSlice(sliceEnd_))
         return false;
     return go(qBound(0, ahead, qMax(0, pages() - 1)));
@@ -1221,7 +1219,7 @@ bool EngineDocument::showSliceOf(const QString &position)
     // a block that started earlier is in the slice before.
     if (!laidOut() && !sliceHistory_.isEmpty()) {
         const auto previous = sliceHistory_.takeLast();
-        if (!layoutSlice(previous.first, previous.second))
+        if (!layoutSlice(previous.first, previous.forcedEnd, previous.extra))
             return false;
     }
     return true;
@@ -1236,16 +1234,16 @@ bool EngineDocument::showSliceAt(int before)
     // On the extra pages after the end of the slice, the position belongs
     // to the next slice, so that its page is a whole page.
     auto starts = sliceHistory_;
-    starts.append({ sliceFirst_, sliceForcedEnd_ });
+    starts.append({ sliceFirst_, sliceForcedEnd_, sliceExtra_ });
     while (!starts.isEmpty() && starts.last().first > before)
         starts.removeLast();
-    const auto start = starts.isEmpty() ? qMakePair(0, 0) : starts.takeLast();
+    const auto start = starts.isEmpty() ? SliceStart{} : starts.takeLast();
     sliceHistory_ = starts;
-    if ((start.first != sliceFirst_ || start.second != sliceForcedEnd_)
-        && !layoutSlice(start.first, start.second))
+    if ((start.first != sliceFirst_ || start.forcedEnd != sliceForcedEnd_)
+        && !layoutSlice(start.first, start.forcedEnd, start.extra))
         return false;
     while (before >= sliceEnd_ && sliceEnd_ < spineItemText()) {
-        sliceHistory_.append({ sliceFirst_, sliceForcedEnd_ });
+        sliceHistory_.append({ sliceFirst_, sliceForcedEnd_, sliceExtra_ });
         if (!layoutSlice(sliceEnd_))
             return false;
     }
@@ -1270,44 +1268,148 @@ double EngineDocument::textFraction(int item, const QString &position, bool prev
         source_->textFractions.clear();
         source_->textWordPrefixes.clear();
     }
-    const double fraction = readTextFraction(item, position, previous, current);
+    qint64 words = -1;
+    const double fraction = readTextFraction(item, position, previous, current, &words);
     if (current && !current())
         return -1;
+    if (!previous && words >= 0)
+        source_->textWordPrefixes.insert(position, words);
     source_->textFractions.insert(key, fraction);
     return fraction;
 }
 
-double EngineDocument::readTextFraction(int item, const QString &position, bool previous,
-                                        const std::function<bool()> &current) const
+QByteArray EngineDocument::textFractionXhtml(int item, const std::function<bool()> &current) const
 {
     const auto href = spineItems().value(item);
     if (href.isEmpty())
-        return -1;
+        return {};
     auto stream = source_->container->OpenStream(Utf8ToUnicode(href.toUtf8().constData()).c_str(),
                                                  LVOM_READ);
     if (stream.isNull())
-        return -1;
+        return {};
     QByteArray xhtml(int(stream->GetSize()), Qt::Uninitialized);
     int offset = 0;
     while (offset < xhtml.size()) {
         if (current && !current())
-            return -1;
+            return {};
         lvsize_t read = 0;
         if (stream->Read(xhtml.data() + offset, qMin(pageEstimatePart, int(xhtml.size()) - offset),
                          &read)
             != LVERR_OK)
-            return -1;
+            return {};
         if (!read)
             break;
         offset += int(read);
     }
     xhtml.resize(offset);
-    qint64 words = -1;
-    const double fraction =
-            pageEstimateTextFraction(xhtml, pathInSpineItem(position), previous, &words, current);
-    if (!previous && words >= 0)
-        source_->textWordPrefixes.insert(position, words);
-    return fraction;
+    return xhtml;
+}
+
+int EngineDocument::cacheChapterTextFractions(int item, int first, int count,
+                                              const std::function<const QString &(int)> &positionAt,
+                                              const std::function<bool()> &current,
+                                              const QVector<int> &exact) const
+{
+    bool stopped = false;
+    std::function<bool()> active;
+    if (current) {
+        active = [&] {
+            stopped = stopped || !current();
+            return !stopped;
+        };
+    }
+    // Keep the pending paths bounded on books with long TOCs.
+    constexpr int maxPlaces = 256;
+    int end = first + 1;
+    while (end < count && end - first < maxPlaces && spineItemIndex(positionAt(end)) == item)
+        ++end;
+    if (end == first + 1) {
+        textFraction(item, positionAt(first), false, active);
+        return stopped ? first : end;
+    }
+    QStringList keys;
+    QVector<PageEstimatePosition> paths;
+    QStringList starts;
+    int firstFilePosition = first;
+    int startsBeforeFile = 0;
+    QSet<QString> seen;
+    for (int i = first; i < end; ++i) {
+        if (!exact.isEmpty() && exact.at(i) >= 0)
+            continue;
+        const auto &position = positionAt(i);
+        if (seen.contains(position))
+            continue;
+        seen.insert(position);
+        if (source_->textFractions.contains(position))
+            continue;
+        const auto path = pathInSpineItem(position);
+        if (path.section('.', 0, 0).isEmpty()) {
+            // A bare fragment needs no XHTML.
+            starts.append(position);
+            continue;
+        }
+        if (keys.isEmpty()) {
+            firstFilePosition = i;
+            startsBeforeFile = starts.size();
+        }
+        keys.append(position);
+        paths.append({ path, false });
+    }
+    const auto makeRoom = [&](int additional) {
+        if (source_->textFractions.size() + additional <= 4096)
+            return;
+        // Keep cache hits in this group. They were omitted from the XML walk.
+        const auto keepGroup = [&](auto &cache) {
+            for (auto it = cache.begin(); it != cache.end();) {
+                if (seen.contains(it.key()))
+                    ++it;
+                else
+                    it = cache.erase(it);
+            }
+        };
+        keepGroup(source_->textFractions);
+        keepGroup(source_->textWordPrefixes);
+    };
+    QVector<PageEstimateFraction> values;
+    if (!paths.isEmpty()) {
+        const auto xhtml = textFractionXhtml(item, active);
+        if (active && !active())
+            return first;
+        if (xhtml.isNull()) {
+            // Bare fragments before the failed read were resolved without I/O.
+            // Leave subsequent positions available to reopen the file.
+            end = firstFilePosition + 1;
+            keys = keys.mid(0, 1);
+            starts = starts.mid(0, startsBeforeFile);
+            values.append(PageEstimateFraction{});
+        } else {
+            values = pageEstimateTextFractions(xhtml, paths, active);
+        }
+    }
+    if (active && !active())
+        return first;
+    makeRoom(keys.size() + starts.size());
+    for (const auto &position : starts) {
+        source_->textFractions.insert(position, 0);
+        source_->textWordPrefixes.insert(position, 0);
+    }
+    for (int i = 0; i < keys.size(); ++i) {
+        source_->textFractions.insert(keys[i], values[i].fraction);
+        if (values[i].wordsBefore >= 0)
+            source_->textWordPrefixes.insert(keys[i], values[i].wordsBefore);
+    }
+    return end;
+}
+
+double EngineDocument::readTextFraction(int item, const QString &position, bool previous,
+                                        const std::function<bool()> &current,
+                                        qint64 *wordsBefore) const
+{
+    const auto xhtml = textFractionXhtml(item, current);
+    if (xhtml.isNull() || (current && !current()))
+        return -1;
+    return pageEstimateTextFraction(xhtml, pathInSpineItem(position), previous, wordsBefore,
+                                    current);
 }
 
 QVector<int> EngineDocument::bookPages(const QStringList &positions,
@@ -1342,6 +1444,29 @@ QVector<int> EngineDocument::wholeBookPages(const QStringList &positions,
     if (fullDocumentReady())
         return full_->bookPages(positions, current, rangeEndpoints);
     return {};
+}
+
+QVector<int> EngineDocument::countedSpineBoundaryPages(const QString &first,
+                                                        const QString &after) const
+{
+    // Two spine items can share a spread, so per-item counts do not identify
+    // the exact page of both sides of a boundary in two-column reading.
+    if (windowFirst_ < 0 || columns_ != 1 || !source_)
+        return {};
+    const auto &map = pageMap();
+    if (!map.counted())
+        return {};
+    const auto boundary = [&map](const QString &position, bool end) {
+        bool atStart = false;
+        const int item = spineItemIndex(position, &atStart);
+        if (!atStart || item < 0 || item >= map.items())
+            return -1;
+        const int before = qRound(map.pagesBefore(item));
+        if (end)
+            return before > 0 ? before : -1;
+        return map.itemPages(item) > 0 ? before + 1 : -1;
+    };
+    return { boundary(first, false), boundary(after, true) };
 }
 
 int EngineDocument::wholeBookPageCount() const
@@ -1420,6 +1545,7 @@ QVector<int> EngineDocument::chapterBookPages(const QStringList &positions,
         if (itemStarts.size() == starts.size())
             itemStarts.last() = pages();
     }
+    int prefetchedEnd = 0;
     for (int i = 0; i < positions.size(); ++i) {
         if (current && !current())
             return {};
@@ -1470,6 +1596,14 @@ QVector<int> EngineDocument::chapterBookPages(const QStringList &positions,
         }
         // Other text counts from its XHTML.
         if (pages < 0) {
+            if (i >= prefetchedEnd && (item < windowFirst_ || item > windowLast_)
+                && !source_->textFractions.contains(position)) {
+                prefetchedEnd = cacheChapterTextFractions(
+                        item, i, positions.size(),
+                        [&](int n) -> const QString & { return positions.at(n); }, current, result);
+                if (prefetchedEnd == i)
+                    return {};
+            }
             double fraction = qMax(0.0, textFraction(item, position, false, current));
             if (exclusive && fraction == 0 && item > 0) {
                 // The first character of a chapter excludes that whole chapter.
@@ -1586,7 +1720,7 @@ void EngineDocument::estimateChapterPages(const QVector<ChapterLink> &links,
     int last = qRound(pageMap().total());
     if (result.next >= 0) {
         const auto &next = links[result.next];
-        const bool shared = columns_ == 2 && next.page >= 0 && chapterEndPage(next) > next.page;
+        const bool shared = next.page >= 0 && chapterEndPage(next) > next.page;
         last = pages[2] > 0 ? pages[2] - (shared ? 0 : 1) : pages[0];
     }
     last = qMax(first, last);

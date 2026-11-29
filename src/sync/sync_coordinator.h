@@ -56,7 +56,7 @@ public:
     // False means another attempt still owns the request or connection.
     bool start(Connection connection, bool retryRead);
     bool login(const QString &server, const QString &username, const QString &password,
-               Client::Done done);
+               Client::Done done, Client::ServerDetected detected = {});
     // The owner decides eligibility. Only an existing connection may be used.
     // An older upload finishes before the final read/write exchange starts.
     // The same deadline covers that wait and the exchange. Cancel drops done.
@@ -71,6 +71,10 @@ public:
     bool needsSync(const QString &position) const { return progress_.needsSync(position); }
 
     Progress candidate() const { return progress_.candidate(); }
+
+    bool automaticCandidate() const { return progress_.pending() && automaticCandidate_; }
+
+    void requireProgressChoice() { automaticCandidate_ = false; }
 
     QJsonObject deferredBaseline() const { return progress_.deferredBaseline(); }
 
@@ -94,13 +98,14 @@ private:
     quint64 epoch_ = 0;
     bool connecting_ = false, authenticating_ = false, uploading_ = false, finishing_ = false;
     bool flushWaiting_ = false, releaseWifi_ = false, retryRead_ = false;
+    bool automaticCandidate_ = false;
     int backgroundFailures_ = 0;
 
     Context context() const;
     void notify(EventKind kind, const QString &message = {}, bool finalUpload = false,
                 bool interactiveConnectionFailed = false);
     void prepareNetwork(bool interactive, Done ready);
-    void exchange(bool finalUpload);
+    void exchange(bool finalUpload, bool interactive = false);
     void whenReady(Done ready);
     void complete(const QString &message, bool interactiveConnectionFailed = false);
     void cancel(bool keepConnection);

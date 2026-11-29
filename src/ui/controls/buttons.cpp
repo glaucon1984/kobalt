@@ -94,10 +94,10 @@ void Button::paintEvent(QPaintEvent *)
                     : (iconLabelGap ? iconLabelGap : px(12));
             const auto paintIcon = [&](const QRect &area) {
                 const auto tab = property("reader_tab_icon");
-                const auto style = tab.isValid() ? widgetIconStyle(this) : IconStyle::Monochrome;
-                if (isEnabled() && style != IconStyle::Monochrome) {
+                const auto style = tab.isValid() ? widgetIconStyle(this) : IconStyle::Plain;
+                if (isEnabled() && tab.isValid()) {
                     paintStyledIcon(painter, style, ControlIcon(tab.toInt()), area,
-                                    painter.pen().color());
+                                    painter.pen().color(), tabIconColor(this));
                     return;
                 }
                 icon().paint(&painter, area, Qt::AlignCenter,
@@ -192,9 +192,8 @@ void Button::paintEvent(QPaintEvent *)
         const QSize glyph = toolbar ? iconSize() * detail::iconScale : iconSize();
         const QRect bounds((width() - glyph.width()) / 2, (height() - glyph.height()) / 2,
                            glyph.width(), glyph.height());
-        const auto style =
-                toolbar && hasConfiguredIcon ? widgetIconStyle(this) : IconStyle::Monochrome;
-        if (style != IconStyle::Monochrome) {
+        const auto style = toolbar && hasConfiguredIcon ? widgetIconStyle(this) : IconStyle::Plain;
+        if (style != IconStyle::Plain) {
             paintStyledIcon(painter, style, configuredIcon.glyph, bounds, active ? paper : ink);
         } else {
             icon().paint(&painter, bounds, Qt::AlignCenter, QIcon::Normal,
@@ -512,16 +511,26 @@ QSize CaptionButton::sizeHint() const
     if (mode != Presentation::CompactAction) {
         return Button::sizeHint();
     }
-    const int gap = text().isEmpty() ? 0 : px(16);
-    return { interfaceTextWidth(text(), interfaceFont(metrics::chrome::labelText))
-                     + int(metrics::chrome::cellIcon) + gap + px(32)
-                     + int(metrics::control::padding),
-             metrics::scrubber::actionHeight };
+    return { compactActionWidth(text()), metrics::scrubber::actionHeight };
 }
 
-void CaptionButton::setDescription(const QString &text)
+int CaptionButton::compactActionWidth(const QString &label)
 {
+    const int gap = label.isEmpty() ? 0 : px(16);
+    return interfaceTextWidth(label, interfaceFont(metrics::chrome::labelText))
+            + int(metrics::chrome::cellIcon) + gap + px(32) + int(metrics::control::padding);
+}
+
+namespace {
+constexpr Px descriptionIconSize{ 18 }, descriptionIconGap{ 8 };
+} // namespace
+
+void CaptionButton::setDescription(const QString &text, DescriptionStyle style)
+{
+    if (description == text && descriptionStyle == style)
+        return;
     description = text;
+    descriptionStyle = style;
     setAccessibleDescription(text);
     updateGeometry();
     update();
@@ -534,15 +543,20 @@ int CaptionButton::heightForWidth(int width) const
     namespace chrome = metrics::chrome;
     const int iconSpace =
             mode == Presentation::ListAction && iconVisible ? int(chrome::cellIcon) + px(20) : 0;
-    const int available = qMax(1, width - chrome::inset - chrome::actionRight - iconSpace);
-    const auto label = font(), noteFont = captionFont();
+    const bool information = descriptionStyle == DescriptionStyle::Information;
+    const int descriptionInset = information ? descriptionIconSize + descriptionIconGap : 0;
+    const int available =
+            qMax(1, width - chrome::inset - chrome::actionRight - iconSpace - descriptionInset);
+    const auto label = font();
+    const auto noteFont = valueCaption ? interfaceFont(chrome::descriptionText) : captionFont();
+    const auto descriptionFont =
+            interfaceFont(information ? chrome::captionText : chrome::descriptionText);
     const int titleHeight = note.isEmpty()
             ? interfaceLineHeight(label)
             : interfaceLineHeight(label) / 2 + px(40) + interfaceLineHeight(noteFont) / 2;
     return qMax(int(chrome::listActionHeight),
                 titleHeight + px(40)
-                        + wrappedInterfaceTextHeight(
-                                description, interfaceFont(chrome::descriptionText), available));
+                        + wrappedInterfaceTextHeight(description, descriptionFont, available));
 }
 
 CaptionButton *makeCaptionButton(QWidget *parent, QBoxLayout *layout, const char *name,
@@ -622,7 +636,6 @@ void CaptionButton::paintEvent(QPaintEvent *)
                          QRect(chrome::inset - px(7), (height() - chrome::cellIcon) / 2 + px(1),
                                chrome::cellIcon, chrome::cellIcon));
         const int previewWidth = rowSample ? rowSample->width()
-                : previewIcons             ? 2 * chrome::tabIcon + chrome::tabGap
                 : previewFace.isEmpty()    ? 0
                                            : int(px(88));
         const int textWidth = qMax(0,
@@ -637,12 +650,17 @@ void CaptionButton::paintEvent(QPaintEvent *)
         const int pitch = px(40);
         const int titleHeight =
                 note.isEmpty() ? labelHeight : labelHeight / 2 + pitch + noteHeight / 2;
-        const auto descriptionFont = interfaceFont(chrome::descriptionText);
+        const bool information = descriptionStyle == DescriptionStyle::Information;
+        const auto descriptionFont =
+                interfaceFont(information ? chrome::captionText : chrome::descriptionText);
+        const int descriptionInset = information ? descriptionIconSize + descriptionIconGap : 0;
+        const int descriptionWidth = qMax(1, textWidth - descriptionInset);
+        const int descriptionGap = information ? px(6) : px(12);
         const int descriptionHeight = description.isEmpty()
                 ? 0
-                : wrappedInterfaceTextHeight(description, descriptionFont, textWidth);
+                : wrappedInterfaceTextHeight(description, descriptionFont, descriptionWidth);
         const int blockHeight =
-                titleHeight + (description.isEmpty() ? 0 : px(12) + descriptionHeight);
+                titleHeight + (description.isEmpty() ? 0 : descriptionGap + descriptionHeight);
         const int top = (height() - blockHeight) / 2
                 - opticalCenterShift(label, note.isEmpty() ? label : noteFont);
         drawInterfaceText(painter, QRect(left, top, textWidth, labelHeight),
@@ -656,21 +674,22 @@ void CaptionButton::paintEvent(QPaintEvent *)
                                  size, size));
         }
         if (!description.isEmpty()) {
-            painter.setFont(descriptionFont);
-            painter.setPen(noteColor(this));
-            drawWrappedInterfaceText(
-                    painter, QRect(left, top + titleHeight + px(12), textWidth, descriptionHeight),
-                    description);
-        }
-        if (previewIcons) {
-            int x = width() - chrome::actionRight - previewWidth;
-            for (auto glyph : { ControlIcon::Compass, ControlIcon::Bookmark }) {
-                const int side = chrome::tabIcon;
-                paintStyledIcon(painter, previewStyle, glyph,
-                                QRect(x, (height() - side) / 2, side, side), labelInk(this));
-                x += side + chrome::tabGap;
+            const int descriptionTop = top + titleHeight + descriptionGap;
+            const auto descriptionInk = noteColor(this);
+            if (information) {
+                const int iconSize = descriptionIconSize;
+                const int iconTop =
+                        descriptionTop + (interfaceLineHeight(descriptionFont) - iconSize) / 2;
+                controlIcon(ControlIcon::About, descriptionInk)
+                        .paint(&painter, QRect(left, iconTop, iconSize, iconSize));
             }
-        } else if (!rowSample && previewWidth) {
+            painter.setFont(descriptionFont);
+            painter.setPen(descriptionInk);
+            const QRect descriptionArea(left + descriptionInset, descriptionTop, descriptionWidth,
+                                        descriptionHeight);
+            drawWrappedInterfaceText(painter, descriptionArea, description);
+        }
+        if (!rowSample && previewWidth) {
             painter.setFont(previewFont);
             drawOpticalText(
                     painter,
@@ -856,6 +875,13 @@ int CellButton::widthForLabel(int maximumWidth) const
 void CellButton::paintEvent(QPaintEvent *)
 {
     paintCell(true);
+    if (hasFocus() && (focusPolicy() & Qt::TabFocus)) {
+        QPainter painter(this);
+        const int inset = metrics::list::lineInset;
+        paintEdges(painter, rect().adjusted(inset, inset, -inset, -inset),
+                   Edges(Qt::TopEdge) | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge,
+                   palette().color(QPalette::WindowText));
+    }
 }
 
 void CellButton::paintCell(bool fillWhenChecked, int glyphOffset)
@@ -864,9 +890,9 @@ void CellButton::paintCell(bool fillWhenChecked, int glyphOffset)
     const auto paintGlyph = [this, &painter, glyphOffset](const QRect &bounds,
                                                           const QColor &color) {
         if (glyphMask.isNull()) {
-            const auto style = property("themed_icon").toBool() ? widgetIconStyle(this)
-                                                                : IconStyle::Monochrome;
-            if (style == IconStyle::Monochrome)
+            const auto style =
+                    property("themed_icon").toBool() ? widgetIconStyle(this) : IconStyle::Plain;
+            if (style == IconStyle::Plain)
                 controlIcon(glyph, color).paint(&painter, bounds.translated(glyphOffset, 0));
             else
                 paintStyledIcon(painter, style, glyph, bounds.translated(glyphOffset, 0), color);

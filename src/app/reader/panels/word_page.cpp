@@ -20,9 +20,9 @@ namespace chrome = ui::metrics::chrome;
 
 WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
 {
-    setObjectName("rrWordPage");
+    setObjectName("wordPage");
     backButton = new ui::CellButton(ui::ControlIcon::Back, this, chrome::backIcon);
-    backButton->setObjectName("rrWordPageBack");
+    backButton->setObjectName("wordPageBack");
     backButton->setRule(Qt::RightEdge);
     backButton->setAccessibleName(strings::get("library.back"));
     connect(backButton, &QPushButton::clicked, this, [this] {
@@ -30,7 +30,7 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
             back();
     });
     remove = new ui::CellButton(ui::ControlIcon::Trash, this);
-    remove->setObjectName("rrWordPageRemove");
+    remove->setObjectName("wordPageRemove");
     remove->setRule(Qt::LeftEdge);
     remove->setAccessibleName(strings::get("words.remove"));
     connect(remove, &QPushButton::clicked, this, [this] {
@@ -43,14 +43,14 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
         });
     });
     passageCell = new ui::CellButton(ui::ControlIcon::Dictionary, this);
-    passageCell->setObjectName("rrWordPagePassageCell");
+    passageCell->setObjectName("wordPagePassageCell");
     passageCell->setRule(Qt::LeftEdge);
     connect(passageCell, &QPushButton::clicked, this, [this] {
         if (passageRequested)
             passageRequested(current);
     });
     headword = new ui::PrivateTextLabel(this);
-    headword->setObjectName("rrWordPageWord");
+    headword->setObjectName("wordPageWord");
     headword->setTextFormat(Qt::PlainText);
     headword->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     definitionHeading = new ui::ListHeader(this);
@@ -58,16 +58,16 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
     contextHeading = new ui::ListHeader(this);
     contextHeading->setShaded(true);
     definition = new ui::PagedText(this);
-    definition->setObjectName("rrWordPageDefinition");
+    definition->setObjectName("wordPageDefinition");
     definition->setMargins(
             QMargins(chrome::inset, chrome::blockTop, chrome::inset, chrome::blockTop));
     context = new ui::InterfaceLabel({}, this);
-    context->setObjectName("rrWordPageContext");
+    context->setObjectName("wordPageContext");
     context->setTextFormat(Qt::RichText);
     context->setWordWrap(true);
     context->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     passage = new ui::Button(QString(), this);
-    passage->setObjectName("rrWordPagePassage");
+    passage->setObjectName("wordPagePassage");
     ui::readerStyle(passage,
                     ui::styles::outlined() + "QPushButton{" + ui::styles::font(chrome::labelText)
                             + "}");
@@ -77,7 +77,7 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
             passageRequested(current);
     });
     missing = new ui::InterfaceLabel(strings::get("words.book_missing"), this);
-    missing->setObjectName("rrWordPageMissing");
+    missing->setObjectName("wordPageMissing");
     missing->setTextFormat(Qt::PlainText);
     missing->setAlignment(Qt::AlignCenter);
     missing->setWordWrap(true);
@@ -87,13 +87,15 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
                     + QString("color:palette(placeholder-text);background:transparent;border:%1px dashed palette(mid);")
                               .arg(int(ui::metrics::control::border)));
     facts = new ui::InterfaceLabel({}, this);
-    facts->setObjectName("rrWordPageFacts");
+    facts->setObjectName("wordPageFacts");
     facts->setTextFormat(Qt::PlainText);
     facts->setWordWrap(true);
     ui::readerStyle(facts,
                     ui::styles::font(chrome::descriptionText)
                             + "color:palette(placeholder-text);background:transparent;");
-    pager = new ui::PagerBar(this, "rrWordPage");
+    pager = new ui::PagerBar(this, "wordPage");
+    for (auto *button : { backButton, remove, passageCell, pager->previous, pager->next })
+        button->setFocusPolicy(Qt::TabFocus);
     connect(pager->previous, &QPushButton::clicked, this, [this] {
         definition->setPage(definition->page() - 1);
         arrange();
@@ -172,8 +174,6 @@ void WordPage::open(const SavedWord &word, const QString &action, const QString 
         html.replace(found.capturedStart(), found.capturedLength(),
                      "<b><u>" + found.captured() + "</u></b>");
     context->setText(html);
-    context->setVisible(!word.context.isEmpty());
-    contextHeading->setVisible(!word.context.isEmpty() || !word.chapter.isEmpty());
     this->action = action;
     passage->setText(action);
     passageCell->setAccessibleName(action);
@@ -190,14 +190,44 @@ void WordPage::open(const SavedWord &word, const QString &action, const QString 
                                                            .date(),
                                                    "d MMM yyyy"));
     facts->setText(details.join(QStringLiteral(" · ")));
+    if (auto *focused = parentWidget()->focusWidget();
+        focused && focused->hasFocus() && !isAncestorOf(focused))
+        returnFocus = focused;
+    arrange();
     show();
     raise();
-    arrange();
+    if (returnFocus)
+        backButton->setFocus(Qt::TabFocusReason);
 }
 
 void WordPage::resizeEvent(QResizeEvent *)
 {
     arrange();
+}
+
+void WordPage::hideEvent(QHideEvent *event)
+{
+    ui::Panel::hideEvent(event);
+    if (returnFocus && returnFocus->isVisible() && returnFocus->isEnabled())
+        returnFocus->setFocus(Qt::TabFocusReason);
+    returnFocus.clear();
+}
+
+bool WordPage::focusNextPrevChild(bool next)
+{
+    auto *candidate = focusWidget();
+    if (!candidate)
+        candidate = this;
+    auto *start = candidate;
+    do {
+        candidate = next ? candidate->nextInFocusChain() : candidate->previousInFocusChain();
+        if (candidate != this && isAncestorOf(candidate) && candidate->isVisible()
+            && candidate->isEnabled() && (candidate->focusPolicy() & Qt::TabFocus)) {
+            candidate->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+            return true;
+        }
+    } while (candidate != start);
+    return true;
 }
 
 void WordPage::paintEvent(QPaintEvent *event)
@@ -215,13 +245,14 @@ void WordPage::arrange()
     // A short screen keeps the definition and the sentence; the action moves
     // into the bar and the lookup details leave.
     const bool compact = isShortHeight(height(), ui::density());
-    passage->setVisible(!compact && !action.isEmpty());
-    passageCell->setVisible(compact && !action.isEmpty());
-    missing->setVisible(action.isEmpty());
+    const bool hasPassage = !action.isEmpty(), showPassage = !compact && hasPassage;
+    const bool showPassageCell = compact && hasPassage;
+    const bool showContext = !current.context.isEmpty();
+    const bool showContextHeading = showContext || !current.chapter.isEmpty();
     backButton->setGeometry(0, 0, chrome::cellWidth, bar);
     remove->setGeometry(width() - chrome::cellWidth, 0, chrome::cellWidth, bar);
     passageCell->setGeometry(width() - 2 * chrome::cellWidth, 0, chrome::cellWidth, bar);
-    const int cells = passageCell->isVisible() ? 3 : 2;
+    const int cells = showPassageCell ? 3 : 2;
     const int wordLeft = chrome::cellWidth + chrome::inset,
               wordWidth = qMax(1, width() - cells * chrome::cellWidth - 2 * chrome::inset);
     headword->setGeometry(wordLeft, 0, wordWidth, bar);
@@ -231,27 +262,22 @@ void WordPage::arrange()
     // Lay out the sentence and the button from the bottom up. The definition
     // takes the space that is left and pages when it needs more.
     const int pagerTop = height() - chrome::actionHeight;
-    int bottom = pagerTop;
     const int factsHeight = compact || facts->text().isEmpty() ? 0 : facts->heightForWidth(inner);
-    const int actionHeight = passage->isVisible() || missing->isVisible()
+    const int actionHeight = showPassage || !hasPassage
             ? qMax(passage->sizeHint().height(), int(chrome::actionHeight))
             : 0;
-    const int contextHeight = context->isVisible() ? context->heightForWidth(inner) : 0;
+    const int contextHeight = showContext ? context->heightForWidth(inner) : 0;
     int y = definitionHeading->geometry().bottom() + 1;
-    const int lower = (contextHeading->isVisible() ? header : 0)
+    const int lower = (showContextHeading ? header : 0)
             + (contextHeight ? chrome::blockTop + contextHeight : 0)
             + (actionHeight ? chrome::blockTop + actionHeight : 0)
             + (factsHeight ? chrome::textGap + factsHeight : 0) + chrome::blockTop;
-    int definitionHeight = qMax(int(chrome::actionHeight), bottom - y - lower);
-    definition->setGeometry(0, y, width(), definitionHeight);
     // A definition that fits keeps the sentence right below it.
-    if (definition->pages() == 1) {
-        definitionHeight = qMin(definitionHeight, definition->contentHeight());
-        definition->setGeometry(0, y, width(), definitionHeight);
-    }
-    y += definitionHeight;
+    definition->fitToContent(
+            { 0, y, width(), qMax(int(chrome::actionHeight), pagerTop - y - lower) });
+    y += definition->height();
     contextHeading->setGeometry(0, y, width(), header);
-    if (contextHeading->isVisible())
+    if (showContextHeading)
         y += header;
     if (contextHeight) {
         y += chrome::blockTop;
@@ -268,10 +294,15 @@ void WordPage::arrange()
         y += chrome::textGap;
         facts->setGeometry(chrome::inset, y, inner, factsHeight);
     }
-    facts->setVisible(factsHeight > 0);
     const int pages = definition->pages();
     pager->setGeometry(0, pagerTop, width(), chrome::actionHeight);
     pager->setPage(definition->page(), pages);
+    passage->setVisible(showPassage);
+    passageCell->setVisible(showPassageCell);
+    missing->setVisible(!hasPassage);
+    context->setVisible(showContext);
+    contextHeading->setVisible(showContextHeading);
+    facts->setVisible(factsHeight > 0);
     pager->setVisible(pages > 1);
     update();
 }

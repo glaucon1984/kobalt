@@ -17,7 +17,8 @@
 #include "render/image_damage.h"
 #include "render/page_refresh_regions.h"
 #include <QVariant>
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
+#include "platform/api/reader_refresh.h"
 #include "platform/api/safe_area.h"
 #include <QScreen>
 #include <QGuiApplication>
@@ -210,6 +211,15 @@ std::array<headerfooter::Field, 3> ReadingPage::stripFields(bool footer) const
     return { chrome.slotFields[first], chrome.slotFields[first + 1], chrome.slotFields[first + 2] };
 }
 
+ReadingPage::SlotAppearance ReadingPage::stripAppearance(bool footer) const
+{
+    const int first = footer ? 3 : 0;
+    return SlotAppearance{ { chrome.greyscale[first], chrome.greyscale[first + 1],
+                             chrome.greyscale[first + 2] },
+                           slotInset(first),
+                           slotInset(first + 2) };
+}
+
 int ReadingPage::headerRightWidth() const
 {
     QFont header = font();
@@ -226,8 +236,11 @@ QRect ReadingPage::ribbonRect() const
     const int strip = topHeight();
     const int ribbonHeight = strip ? qRound(strip * 1.2) : qRound(height() * .032);
     const int rightWidth = showHeader() ? headerRightWidth() : 0;
-    const int right = width() - metrics::reading::headerSide
-            - (rightWidth ? rightWidth + metrics::reading::headerTextGap : 0);
+    const int rightInset = rightWidth && chrome.alignToMargin[2]
+            ? slotInset(2)
+            : int(metrics::reading::headerSide);
+    const int right =
+            width() - rightInset - (rightWidth ? rightWidth + metrics::reading::headerTextGap : 0);
     return QRect(right - ribbonWidth, 0, ribbonWidth, ribbonHeight);
 }
 
@@ -276,24 +289,33 @@ void ReadingPage::setCornerRadii(int top, int bottom)
     update();
 }
 
-int ReadingPage::slotSide(bool footer) const
+int ReadingPage::slotSide(bool footer, int inset) const
 {
+    if (inset < 0)
+        inset = metrics::reading::headerSide;
     const auto text = footer ? footerTextRect() : headerTextRect();
     if (text.isEmpty())
-        return metrics::reading::headerSide;
+        return inset;
     const int distance = footer ? height() - text.bottom() - 1 : text.top();
     const int corner = cornerInset(footer ? cornerBottom : cornerTop, distance);
-    return qMax<int>(metrics::reading::headerSide,
-                     corner ? corner + metrics::reading::batteryGap : 0);
+    return qMax<int>(inset, corner ? corner + metrics::reading::batteryGap : 0);
 }
 
-void ReadingPage::cancelHold()
+int ReadingPage::slotInset(int slot) const
 {
-    stopPageAnimation();
+    return slotSide(headerfooter::footerSlot(slot),
+                    chrome.alignToMargin[slot] ? stripPageMargin : -1);
+}
+
+void ReadingPage::cancelHold(bool cancelTurn)
+{
+    if (cancelTurn) {
+        stopPageAnimation();
+        cancelAnimation();
+        kobalt::platform::cancelRefreshAnimation(window());
+        animationDirection = 0;
+    }
     clearRevealedPress();
-    cancelAnimation();
-    window()->setProperty("reader_animation_direction", 0);
-    animationDirection = 0;
     holdTimer.stop();
     tracking = false;
     setPressedHandle(-1);
@@ -613,8 +635,8 @@ void ReadingPage::setSavedHighlights(const QVector<HighlightGeometry> &groups)
             "reader_annotation_repairs",
             QVariant::fromValue(window()->property("reader_annotation_repairs").value<QRegion>()
                                 | (previousColor | annotationColorRegion).translated(offset)));
-    window()->setProperty("reader_colour_regions",
-                          !annotationColorRegion.isEmpty() || pageHasColour(image));
+    kobalt::platform::setPageRefreshColour(
+            window(), !annotationColorRegion.isEmpty() || pageHasColour(image));
     damageAnnotations(dirty);
 }
 
@@ -625,8 +647,11 @@ void ReadingPage::damageAnnotations(const QRegion &dirty)
     } else if (!dirty.isEmpty()) {
         stopPageAnimation();
         animationFrame = {};
+        const auto pageDamage = dirty.translated(0, topHeight());
+        if (previewDirectDamage && window()->property("reader_annotation_drag").toBool())
+            previewDirectDamage(pageDamage.translated(mapTo(window(), QPoint())));
         // MTK refreshes each damage rectangle separately, even after one Qt paint.
-        update(dirty.boundingRect().translated(0, topHeight()));
+        update(pageDamage.boundingRect());
     }
 }
 
@@ -661,29 +686,41 @@ ReadingPage::ReadingPage(QWidget *parent, std::function<void()> cancelAnimation)
     : QWidget(parent), cancelAnimation(std::move(cancelAnimation))
 {
     Q_ASSERT(this->cancelAnimation);
-    pageTurnAnimation.setObjectName("rrPageTurn");
+    pageTurnAnimation.setObjectName("pageTurn");
     pageTurnAnimation.setParent(this);
     pageTurnAnimation.setDuration(180);
     pageTurnAnimation.setEasingCurve(QEasingCurve::InOutSine);
     connect(&pageTurnAnimation, &QTimeLine::valueChanged, this, [this](qreal value) {
         if (pageAnimationStyle == pageTurn::Style::Sweep) {
-            const int step = kobalt::render::pageSweepStep(value, animationTo.size());
+            const int step = kobalt::render::pageSweepStep(value, animationSweepSize);
             if (step == animationStep)
                 return;
             animationStep = step;
         }
-        update(QRect(0, topHeight(), width(), renderedBody.height()));
+        if (animationTo.size() == size())
+            update();
+        else
+            update(QRect(0, topHeight(), width(), renderedBody.height()));
     });
     connect(&pageTurnAnimation, &QTimeLine::finished, this, [this] {
+        previewSweepFinished = std::exchange(previewSweep, false);
         animationFrom = animationTo = {};
         update();
+        if (pendingSweepInput) {
+            QTimer::singleShot(0, this, [this] {
+                if (!sweeping()) {
+                    if (auto input = std::exchange(pendingSweepInput, {}))
+                        input();
+                }
+            });
+        }
     });
-    setObjectName("rrPage");
+    setObjectName("readingPage");
     setAttribute(Qt::WA_AcceptTouchEvents);
     setAttribute(Qt::WA_OpaquePaintEvent);
     textRefresh(this);
     holdTimer.setParent(this);
-    holdTimer.setObjectName("rrHoldTimer");
+    holdTimer.setObjectName("readingPageHoldTimer");
     holdTimer.setSingleShot(true);
     holdTimer.setInterval(metrics::lookup::holdMilliseconds);
     connect(&holdTimer, &QTimer::timeout, this, [this] { triggerHold(); });
@@ -710,11 +747,6 @@ void ReadingPage::triggerHold()
         held(origin.toPoint() - QPoint(0, topHeight()));
 }
 
-void ReadingPage::cleanRefresh(bool clean)
-{
-    kobalt::platform::pageRefresh(this, clean);
-}
-
 void ReadingPage::setPanelBelowHeader(bool visible)
 {
     if (panelBelowHeader == visible)
@@ -723,8 +755,24 @@ void ReadingPage::setPanelBelowHeader(bool visible)
     refreshContent();
 }
 
+bool ReadingPage::takePreviewSweepFrame()
+{
+    const bool finished = std::exchange(previewSweepFinished, false);
+    return previewSweep || finished;
+}
+
+bool ReadingPage::deferSweepInput(std::function<void()> input)
+{
+    if (!previewSweep || !sweeping())
+        return false;
+    pendingSweepInput = std::move(input);
+    return true;
+}
+
 void ReadingPage::stopPageAnimation()
 {
+    previewSweep = previewSweepFinished = false;
+    cancelSweepInput();
     if (pageTurnAnimation.state() != QTimeLine::NotRunning) {
         pageTurnAnimation.stop();
         update();
@@ -805,6 +853,7 @@ QRegion ReadingPage::renderStrips(bool geometryChanged, qint64 paletteKey)
     // the progress.
     const HeaderState nextHeader{ stripSlots(false),
                                   stripFields(false),
+                                  stripAppearance(false),
                                   showHeader(),
                                   progressAtTop(),
                                   progressAtTop() ? progressFraction : 0,
@@ -817,6 +866,7 @@ QRegion ReadingPage::renderStrips(bool geometryChanged, qint64 paletteKey)
                                   font().family() };
     const FooterState nextFooter{ stripSlots(true),
                                   stripFields(true),
+                                  stripAppearance(true),
                                   notice,
                                   showFooter(),
                                   progressAtBottom(),
@@ -855,24 +905,47 @@ void ReadingPage::refreshStrips()
         update(dirty);
 }
 
-void ReadingPage::refreshContent(bool reading, bool now)
+void ReadingPage::refreshContent(bool reading, bool now, PageTurnRefreshStrength strength,
+                                 bool einkPreview, bool colourPreview)
 {
     const auto colors = palette();
     const bool geometryChanged = renderedSize != size() || renderedTop != topHeight()
             || renderedBottom != bottomHeight();
     const bool softwareAnimation = pageAnimationStyle != pageTurn::Style::Off;
+    // Both pages contribute. Turning away from a large illustration still needs a full update.
+    const auto oldRegions = refreshRegions(renderedBody);
+    const auto newRegions = refreshRegions(image);
+    const auto *screen = window();
+    const QPoint pageOffset = mapTo(screen, QPoint(0, topHeight()));
+    const platform::PageRefreshContent pageContent{
+        (oldRegions.colour | newRegions.colour).translated(pageOffset),
+        (oldRegions.mono | newRegions.mono).translated(pageOffset),
+        !annotationColorRegion.isEmpty() || pageHasColour(image)
+    };
+    const bool fullUpdate = einkPreview
+            && (platform::screenCleanupPending(screen)
+                || pageContent.needsFullUpdate(screen->rect(), colourPreview));
     const bool animatedTurn = !changingViewport && softwareAnimation && reading
             && animationDirection && !geometryChanged && renderedPalette == colors.cacheKey()
-            && !animationFrame.isNull();
-    const auto outgoing = animatedTurn ? animationFrame : QImage();
+            && !animationFrame.isNull() && !fullUpdate;
+    QImage outgoing;
+    if (animatedTurn) {
+        if (einkPreview)
+            outgoing = snapshot();
+        else if (animationFrame.size() != renderedBody.size())
+            outgoing = animationFrame.copy(0, topHeight(), width(), renderedBody.height());
+        else
+            outgoing = animationFrame;
+    }
     if (geometryChanged || renderedPalette != colors.cacheKey()
         || (!animatedTurn
             && (renderedBody.cacheKey() != image.cacheKey() || !annotationFrameDamage.isEmpty())))
         stopPageAnimation();
-    kobalt::platform::pageRefresh(this, false,
-                                  reading && !geometryChanged
-                                          && renderedPalette == colors.cacheKey()
-                                          && pageTextOnly(renderedBody) && pageTextOnly(image));
+    using kobalt::platform::RefreshIntent;
+    const bool pageTurn = reading && !geometryChanged;
+    const bool textTurn = pageTurn && renderedPalette == colors.cacheKey()
+            && pageTextOnly(renderedBody) && pageTextOnly(image);
+
     QRegion dirty((preparedFrom && preparedFrom == renderedBody.cacheKey()
                                    && renderedBody.size() == image.size()
                            ? preparedDamage
@@ -881,19 +954,11 @@ void ReadingPage::refreshContent(bool reading, bool now)
     preparedFrom = 0;
     dirty += annotationFrameDamage.translated(0, topHeight());
     annotationFrameDamage = {};
-    // Copies: the second lookup can replace the entry of the first.
-    const auto oldRegions = refreshRegions(renderedBody);
-    const auto newRegions = refreshRegions(image);
-    window()->setProperty(
-            "reader_image_repairs",
-            QVariant::fromValue((oldRegions.colour | newRegions.colour)
-                                        .translated(mapTo(window(), QPoint(0, topHeight())))));
-    window()->setProperty(
-            "reader_mono_repairs",
-            QVariant::fromValue((oldRegions.mono | newRegions.mono)
-                                        .translated(mapTo(window(), QPoint(0, topHeight())))));
-    window()->setProperty("reader_colour_regions",
-                          !annotationColorRegion.isEmpty() || pageHasColour(image));
+    if (pageTurn && strength == PageTurnRefreshStrength::Strong)
+        strongPageTurnDamage = dirty;
+    else if (geometryChanged || renderedPalette != colors.cacheKey()
+             || renderedBody.cacheKey() != image.cacheKey())
+        strongPageTurnDamage = {};
     renderedBody = image;
     dirty += renderStrips(geometryChanged, colors.cacheKey());
     const QRect ribbon = bookmarked ? ribbonRect() : QRect();
@@ -913,11 +978,18 @@ void ReadingPage::refreshContent(bool reading, bool now)
     if (reading)
         dirty = dirty.boundingRect();
     const int turn = std::exchange(animationDirection, 0);
-    window()->setProperty("reader_page_turn", reading && !geometryChanged);
-    window()->setProperty("reader_animation_direction",
-                          reading && !geometryChanged && !softwareAnimation ? turn : 0);
+    using kobalt::platform::PageTurnRefresh;
+    const auto turnRefresh = !pageTurn                    ? PageTurnRefresh::None
+            : strength == PageTurnRefreshStrength::Strong ? PageTurnRefresh::Strong
+                                                          : PageTurnRefresh::Standard;
+    kobalt::platform::requestReadingRefresh(
+            this,
+            { textTurn ? RefreshIntent::ReadingText : RefreshIntent::ReadingPage, pageContent,
+              turnRefresh, pageTurn && !softwareAnimation ? turn : 0 });
     if (softwareAnimation) {
-        animationFrame = snapshot().copy(0, topHeight(), width(), renderedBody.height());
+        animationFrame = snapshot();
+        if (!einkPreview)
+            animationFrame = animationFrame.copy(0, topHeight(), width(), renderedBody.height());
         if (animatedTurn && outgoing.size() == animationFrame.size()) {
             stopPageAnimation();
             animationFrom = outgoing;
@@ -928,8 +1000,15 @@ void ReadingPage::refreshContent(bool reading, bool now)
             const auto *handle = window()->windowHandle();
             const auto *display = handle ? handle->screen() : QGuiApplication::primaryScreen();
             const qreal rate = display ? display->refreshRate() : 60;
-            pageTurnAnimation.setUpdateInterval(
-                    qMax(1, qRound(1000 / (std::isfinite(rate) && rate > 0 ? rate : 60))));
+            const int interval =
+                    qMax(1, qRound(1000 / (std::isfinite(rate) && rate > 0 ? rate : 60)));
+            animationSweepSize = einkPreview ? screen->size() : animationTo.size();
+            pageTurnAnimation.setUpdateInterval(interval);
+            pageTurnAnimation.setEasingCurve(einkPreview ? QEasingCurve::Linear
+                                                         : QEasingCurve::InOutSine);
+            pageTurnAnimation.setDuration(
+                    einkPreview ? interval * pageTurn::sweepBandCount(animationSweepSize) : 180);
+            previewSweep = einkPreview;
             pageTurnAnimation.start();
         }
     }
@@ -964,15 +1043,22 @@ void ReadingPage::paintEvent(QPaintEvent *)
         paintCovers();
         return;
     }
+    const auto paintSweep = [&] {
+        render::paintPageTurn(painter, animationFrom, animationTo, pageTurnAnimation.currentValue(),
+                              animationTurnDirection, pageAnimationStyle, animationSweepSize);
+    };
+    if (animationTo.size() == size()) {
+        paintSweep();
+        paintCovers();
+        return;
+    }
     const QRect body(0, topHeight(), width(), renderedBody.height());
     painter.save();
     painter.setClipRegion(QRegion(rect()) - QRegion(body), Qt::IntersectClip);
     paintContents(painter);
     painter.restore();
     painter.translate(0, topHeight());
-    kobalt::render::paintPageTurn(painter, animationFrom, animationTo,
-                                  pageTurnAnimation.currentValue(), animationTurnDirection,
-                                  pageAnimationStyle);
+    paintSweep();
 }
 
 QImage ReadingPage::stripSnapshot(bool footer) const
@@ -1320,7 +1406,7 @@ bool ReadingPage::event(QEvent *event)
 
 void ReadingPage::beginPointer(QPointF point, const QInputEvent *event)
 {
-    cancelHold();
+    cancelHold(!previewSweep);
     tracking = true;
     pressTime = quint32(event->timestamp());
     moved = consumed = false;
@@ -1456,14 +1542,15 @@ void ReadingPage::paintSlots(QPainter &painter, const QRect &bounds, bool footer
     for (int slot = 0; slot < 3; ++slot)
         widths[slot] = contentWidth(font, chrome.slotFields[first + slot],
                                     slotContents[first + slot], sleeping);
-    const int side = slotSide(footer), gap = metrics::reading::headerTextGap;
+    const int left = slotInset(first), right = slotInset(first + 2);
+    const int gap = metrics::reading::headerTextGap;
     // The bookmark ribbon hangs left of the top-right slot; keep text off it.
     const int ribbon = footer ? 0 : qRound(width() * .036) + gap;
-    int leftRoom = width() - 2 * side, rightRoom = leftRoom - ribbon;
+    int leftRoom = width() - left - right, rightRoom = leftRoom - ribbon;
     QRect centre;
     if (widths[1]) {
-        int edge = qMax(side + (widths[0] ? widths[0] + gap : 0),
-                        side + (widths[2] ? widths[2] + gap : 0) + ribbon);
+        int edge = qMax(left + (widths[0] ? widths[0] + gap : 0),
+                        right + (widths[2] ? widths[2] + gap : 0) + ribbon);
         int centreWidth = width() - 2 * edge;
         const int least = qMin(widths[1], width() / 3);
         if (centreWidth < least) {
@@ -1471,25 +1558,29 @@ void ReadingPage::paintSlots(QPainter &painter, const QRect &bounds, bool footer
             edge = (width() - centreWidth) / 2;
         }
         centre = QRect(edge, bounds.y(), centreWidth, bounds.height());
-        leftRoom = edge - side - gap;
-        rightRoom = edge - side - gap - ribbon;
+        leftRoom = edge - left - gap;
+        rightRoom = edge - right - gap - ribbon;
     } else if (widths[0] && widths[2] && widths[0] + widths[2] + gap > leftRoom - ribbon) {
         const int shared = leftRoom - ribbon - gap;
         leftRoom = shared * widths[0] / (widths[0] + widths[2]);
         rightRoom = shared - leftRoom;
     }
     const auto ink = palette().color(QPalette::WindowText), paper = pagePaper();
-    paintContent(painter, QRect(side, bounds.y(), qMax(0, leftRoom), bounds.height()),
-                 chrome.slotFields[first], slotContents[first], Qt::AlignLeft, ink, paper,
-                 sleeping);
+    const auto drawSlot = [&](int slot, const QRect &box, Qt::Alignment align) {
+        painter.save();
+        if (chrome.greyscale[slot])
+            painter.setOpacity(painter.opacity() * headerfooter::greyscaleOpacity);
+        paintContent(painter, box, chrome.slotFields[slot], slotContents[slot], align, ink, paper,
+                     sleeping);
+        painter.restore();
+    };
+    drawSlot(first, QRect(left, bounds.y(), qMax(0, leftRoom), bounds.height()), Qt::AlignLeft);
     if (!centre.isEmpty())
-        paintContent(painter, centre, chrome.slotFields[first + 1], slotContents[first + 1],
-                     Qt::AlignHCenter, ink, paper, sleeping);
-    paintContent(painter,
-                 QRect(width() - side - qMax(0, rightRoom), bounds.y(), qMax(0, rightRoom),
-                       bounds.height()),
-                 chrome.slotFields[first + 2], slotContents[first + 2], Qt::AlignRight, ink, paper,
-                 sleeping);
+        drawSlot(first + 1, centre, Qt::AlignHCenter);
+    drawSlot(first + 2,
+             QRect(width() - right - qMax(0, rightRoom), bounds.y(), qMax(0, rightRoom),
+                   bounds.height()),
+             Qt::AlignRight);
 }
 
 void ReadingPage::paintHeader(QPainter &painter, bool sleeping) const

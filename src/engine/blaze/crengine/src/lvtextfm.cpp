@@ -13,6 +13,7 @@
 
 #include "crsetup.h"
 
+#include <algorithm>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -259,6 +260,8 @@ void lvtextFreeFormatter( formatted_text_fragment_t * pbuffer )
     {
         for (int i=0; i<pbuffer->srctextlen; i++)
         {
+            if (pbuffer->srctext[i].flags & LTEXT_SRC_IS_OBJECT)
+                delete pbuffer->srctext[i].o.lines;
             if (pbuffer->srctext[i].flags & LTEXT_FLAG_OWNTEXT)
                 free( (void*)pbuffer->srctext[i].t.text );
             if ( pbuffer->srctext[i].retained_font_ref )
@@ -392,6 +395,7 @@ void lvtextAddSourceObject(
     pline->retained_font_ref = NULL;
     pline->index = (lUInt16)(pbuffer->srctextlen-1);
     pline->flags = flags | LTEXT_SRC_IS_OBJECT;
+    pline->o.lines = NULL;
     pline->o.objflags = objflags;
     pline->o.width = width;
     pline->o.height = height;
@@ -492,6 +496,8 @@ public:
     int       m_length;
     int       m_size;
     bool      m_staticBufs;
+    // Blaze: this formatter took the shared static buffers and has to release them
+    bool      m_holdsStaticBufs = false;
     static bool      m_staticBufs_inUse;
     #if (USE_LIBUNIBREAK==1)
     static bool      m_libunibreak_init_done;
@@ -609,6 +615,8 @@ public:
 
     ~LVFormatter()
     {
+        // Blaze: a stopped layout unwinds through format() without its dealloc().
+        dealloc();
     }
 
     // Handle sinking initial-letter exclusion area (similar to how we handle floats,
@@ -1265,6 +1273,7 @@ public:
             m_advance = m_static_widths;
             m_staticBufs = true;
             m_staticBufs_inUse = true;
+            m_holdsStaticBufs = true;
             // printf("using static buffers\n");
             #if (USE_FRIBIDI==1)
                 m_bidi_ctypes = m_static_bidi_ctypes;
@@ -2066,15 +2075,17 @@ public:
             maxScaleMult = 1;
         }
 
+        // Blaze: an image can be millions of pixels wide, so a product of two sides
+        // overflows int. Multiply in 64 bits. The results fit in maxw and maxh.
         if ( !arbitraryImageScaling ) {
             // Integer scaling, constrained to maxScaleMult
             for ( int i = maxScaleMult; i > 0; i-- ) {
                 // Use the largest integer multiplier that fits
-                int scaled_width = width * i;
-                int scaled_height = height * i;
+                lInt64 scaled_width = (lInt64)width * i;
+                lInt64 scaled_height = (lInt64)height * i;
                 if ( scaled_width <= maxw && scaled_height <= maxh ) {
-                    width = scaled_width;
-                    height = scaled_height;
+                    width = (int)scaled_width;
+                    height = (int)scaled_height;
                     return;
                 }
             }
@@ -2083,20 +2094,20 @@ public:
         }
 
         // Make sure we never blow past maxScaleMult while still fitting inside maxw/maxh
-        int bbox_width = width * maxScaleMult > maxw ? maxw : width * maxScaleMult;
-        int bbox_height = height * maxScaleMult > maxh ? maxh : height * maxScaleMult;
+        int bbox_width = (lInt64)width * maxScaleMult > maxw ? maxw : width * maxScaleMult;
+        int bbox_height = (lInt64)height * maxScaleMult > maxh ? maxh : height * maxScaleMult;
 
         int scaled_width;
         int scaled_height;
         // And now see whether we need to compute width or height to honor the AR.
         // c.f., QSize::scaled @ https://github.com/qt/qtbase/blob/dev/src/corelib/tools/qsize.cpp for Qt::KeepAspectRatio
-        int rescaled_width = bbox_height * width / height;
+        lInt64 rescaled_width = (lInt64)bbox_height * width / height;
         if ( rescaled_width <= bbox_width ) {
-            scaled_width = rescaled_width;
+            scaled_width = (int)rescaled_width;
             scaled_height = bbox_height;
         } else {
             scaled_width = bbox_width;
-            scaled_height = bbox_width * height / width;
+            scaled_height = (int)((lInt64)bbox_width * height / width);
         }
 
         // We're done, update out pointers
@@ -2518,6 +2529,7 @@ public:
                         int  render_w             = rbm.render_w;
                         if ( !already_rendered ) {
                             LVRendPageContext alt_context( NULL, m_pbuffer->page_height, 0, false );
+                            alt_context.inlineBoxTableLines = !vert_inline_box;
                             // inline-block and inline-table have a baseline, that renderBlockElement()
                             // will compute and give us back.
                             int baseline = REQ_BASELINE_FOR_INLINE_BLOCK;
@@ -2553,6 +2565,28 @@ public:
                             // overflow in it...)
 
                             RenderRectAccessor fmt( node );
+                            // Blaze: retain the measured lines for pagination before this
+                            // context goes away. Side-by-side boxes have no common breaks.
+                            delete src->o.lines;
+                            src->o.lines = NULL;
+                            if ( !vert_inline_box
+                                    && fmt.getHeight() > m_pbuffer->page_height
+                                    && alt_context.getLinkIds()->length() == 0 ) {
+                                auto lines = alt_context.getLines();
+                                int end = 0;
+                                LVArray<InlineBoxBreak> breaks;
+                                for ( int j=0; j<lines->length(); ++j ) {
+                                    auto inner = lines->get(j);
+                                    if ( inner->getStart() < end || inner->getHeight() < 0
+                                            || inner->flow || (inner->getFlags() & RN_SPLIT_FOOT_NOTE) )
+                                        break;
+                                    end = inner->getEnd();
+                                    breaks.add({end, (int)inner->getFlags()});
+                                }
+                                if ( breaks.length() == lines->length() && breaks.length() > 1
+                                        && end == fmt.getHeight() )
+                                    src->o.lines = new LVArray<InlineBoxBreak>(breaks);
+                            }
                             fmt.setBaseline(baseline);
                             RENDER_RECT_SET_FLAG(fmt, BOX_IS_RENDERED);
                             // We'll have alignLine() do the fmt.setX/Y once it is fully positioned
@@ -3058,8 +3092,11 @@ public:
             m_staticBufs = true;
             // printf("freeing dynamic buffers\n");
         }
-        else {
+        // Blaze: release the static buffers once, and only by the formatter that took
+        // them. The destructor calls this again after format() did.
+        if ( m_holdsStaticBufs ) {
             m_staticBufs_inUse = false;
+            m_holdsStaticBufs = false;
             // printf("releasing static buffers\n");
         }
     }
@@ -3077,6 +3114,11 @@ public:
 };
 
 bool LVFormatter::m_staticBufs_inUse = false;
+
+bool koblazeTextBuffersInUse()
+{
+    return LVFormatter::m_staticBufs_inUse;
+}
 #if (USE_LIBUNIBREAK==1)
 bool LVFormatter::m_libunibreak_init_done = false;
 #endif
@@ -6410,6 +6452,32 @@ void LFormattedText::setHighlightOptions(text_highlight_options_t * v)
 }
 
 
+// Blaze: fit the artwork at paint time to retain the authored element box.
+static void drawFormattedImage( LVDrawBuf * buf, const LVImageSourceRef & img,
+                                int x, int y, int width, int height, bool contain )
+{
+    if ( contain && width > 0 && height > 0 ) {
+        const int source_width = img->GetWidth();
+        const int source_height = img->GetHeight();
+        if ( source_width > 0 && source_height > 0 ) {
+            const lInt64 width_at_height = (lInt64)height * source_width;
+            const lInt64 height_at_width = (lInt64)width * source_height;
+            if ( width_at_height < height_at_width ) {
+                const int fitted_width = std::max(1,
+                        (int)((width_at_height + source_height / 2) / source_height));
+                x += (width - fitted_width) / 2;
+                width = fitted_width;
+            } else {
+                const int fitted_height = std::max(1,
+                        (int)((height_at_width + source_width / 2) / source_width));
+                y += (height - fitted_height) / 2;
+                height = fitted_height;
+            }
+        }
+    }
+    buf->Draw( img, x, y, width, height );
+}
+
 void DrawBookmarkTextUnderline(LVDrawBuf & drawbuf, int x0, int y0, int x1, int y1, int y, int flags, text_highlight_options_t * options) {
     if (!(flags & (4 | 8)))
         return;
@@ -7157,6 +7225,8 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                     ldomNode * node = (ldomNode *) srcline->object;
                     if (node) {
                         LVImageSourceRef img = node->getObjectImageSource();
+                        const bool contain = !img.isNull() && node->getNodeId() == el_img
+                                && !source_style.isNull() && source_style->object_fit == css_of_contain;
                         if ( img.isNull() )
                             img = LVCreateDummyImageSource( node, word->width, word->o.height );
                         if (is_vertical) {
@@ -7240,11 +7310,11 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                                         clip.left, clip.top, clip.right, clip.bottom,
                                         vstate.vert_min_next_x);
                             }
-                            buf->Draw( img, x0, y0, image_word.width, image_word.o.height );
+                            drawFormattedImage( buf, img, x0, y0, image_word.width, image_word.o.height, contain );
                         } else {
                             int xx = x + frmline->x + word->x;
                             int yy = line_y + frmline->baseline - word->o.height + word->y;
-                            buf->Draw( img, xx, yy, word->width, word->o.height );
+                            drawFormattedImage( buf, img, xx, yy, word->width, word->o.height, contain );
                         }
                         //buf->FillRect( xx, yy, xx+word->width, yy+word->height, 1 );
                     }
@@ -7307,20 +7377,37 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                         DrawDocument( *buf, node, x0, y0, dx, dy, doc_x_ib, doc_y_ib, page_height, absmarks, bookmarks );
                     }
                     else {
-                        // inline-block boxes with negative margins can overflow the
-                        // line height, and so possibly the page when that line is
-                        // at top or bottom of page.
-                        // When witnessed, that overflow was very small, and probably
-                        // aimed at vertically aligning the box vs the text, but enough
-                        // to have their glyphs truncated when clipped to the page rect.
-                        // So, to avoid that, we just drop that clip when drawing the
-                        // box, and restore it when done.
+                        // Blaze: allow glyph overhang, but keep the page boundary where
+                        // it cuts the line. Nested boxes and text also consult the overflow
+                        // clip, so give them the same limit for this draw.
                         lvRect curclip;
-                        buf->GetClipRect( &curclip ); // backup clip
-                        if ( draw_extra_info ) {
+                        buf->GetClipRect( &curclip );
+                        draw_extra_info_t fragment_info;
+                        const bool split_on_page = draw_extra_info && draw_extra_info->is_page_mode && !fully_in_clip;
+                        if ( split_on_page ) {
+                            fragment_info = *draw_extra_info;
+                            lvRect & overflow = fragment_info.content_overflow_clip;
+                            if ( is_vertical ) {
+                                if ( line_x > clip.right )
+                                    overflow.right = std::min(overflow.right, clip.right);
+                                if ( line_x - (int)frmline->height < clip.left )
+                                    overflow.left = std::max(overflow.left, clip.left);
+                            }
+                            else {
+                                if ( line_y < clip.top )
+                                    overflow.top = std::max(overflow.top, clip.top);
+                                if ( line_y + frmline->height > clip.bottom )
+                                    overflow.bottom = std::min(overflow.bottom, clip.bottom);
+                            }
+                            buf->SetDrawExtraInfo( &fragment_info );
+                            buf->SetClipRect( &overflow );
+                        }
+                        else if ( draw_extra_info ) {
                             buf->SetClipRect( &draw_extra_info->content_overflow_clip );
                         }
                         DrawDocument( *buf, node, x0, y0, dx, dy, doc_x_ib, doc_y_ib, page_height, absmarks, bookmarks );
+                        if ( split_on_page )
+                            buf->SetDrawExtraInfo( draw_extra_info );
                         buf->SetClipRect(&curclip); // restore original page clip
                     }
                 }

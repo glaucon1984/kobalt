@@ -999,12 +999,17 @@ void SampleLabel::paintEvent(QPaintEvent *event)
     drawOpticalText(painter, rect(), text(), alignment().testFlag(Qt::AlignHCenter), appearance);
 }
 
-// Some fonts report an x-height that does not match their glyphs. Measure
-// capitals as well as lowercase so small x-heights do not inflate font names.
 qreal halfSpacedWidth(const QFont &font, const QString &text, TextDigits digits)
 {
-    return interfaceTextWidth(text, font, digits)
-            - text.count(' ') * interfaceTextWidth(QStringLiteral(" "), font, digits) / 2.0;
+    // Measure each word, as drawHalfSpaced places them. The whole string is
+    // shaped narrower, and a right-aligned count would end past its slot.
+    if (text.isEmpty())
+        return 0;
+    const qreal space = interfaceTextWidth(QStringLiteral(" "), font, digits) / 2.0;
+    qreal width = -space;
+    for (const auto &word : text.split(' '))
+        width += interfaceTextWidth(word, font, digits) + space;
+    return width;
 }
 
 void drawHalfSpaced(QPainter &painter, qreal x, const QRect &bounds, const QString &text,
@@ -1030,6 +1035,8 @@ void drawHalfSpaced(QPainter &painter, qreal x, const QRect &bounds, const QStri
     }
 }
 
+// Some fonts report an x-height that does not match their glyphs. Measure
+// capitals as well as lowercase so small x-heights do not inflate font names.
 QFont fontSample(const QString &face)
 {
     QFont font(face.isEmpty() ? kobalt::ui::interfaceFontFamily() : face);

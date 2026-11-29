@@ -47,7 +47,9 @@ protected:
     QNetworkReply *createRequest(Operation operation, const QNetworkRequest &request,
                                  QIODevice *data) override
     {
-        QByteArray response = "{}";
+        QByteArray response = request.url().path().endsWith("/users/auth")
+                ? QByteArray(R"({"authorized":"OK"})")
+                : QByteArray("{}");
         if (operation == PutOperation) {
             const auto upload = QJsonDocument::fromJson(data->readAll()).object();
             uploads.append(upload);
@@ -97,6 +99,29 @@ Coordinator::Context context()
     result.local.position = "chapter-one";
     result.local.percentage = .2;
     return result;
+}
+
+void discoveryKeepsAuthenticationBudget(const QString &path)
+{
+    Http http;
+    kosync::Client client(path, nullptr, &http);
+    Coordinator owner(client, {}, {}, {}, false);
+    bool signedIn = false;
+    require(owner.login(
+                    "https://server.test", "fixture", "password",
+                    [&](const QString &error) { signedIn = error.isEmpty(); },
+                    [](const QString &) {}),
+            "start sign-in with discovery");
+    http.finish(0);
+    auto *deadline = owner.findChild<QTimer *>("kosyncDeadline");
+    require(deadline && deadline->isActive(), "discovery has a deadline");
+    // Stand in for time already spent discovering the server.
+    deadline->start(1000);
+    http.finish(1);
+    require(http.replies.size() == 3 && deadline->interval() == 10000,
+            "authentication gets its complete budget after discovery");
+    http.finish(2);
+    require(signedIn && !owner.busy(), "authentication completes after discovery");
 }
 
 void lateConnection(const QString &path)
@@ -151,7 +176,7 @@ void waitingRead(const QString &path, Coordinator::Readiness readiness, bool not
         if (!timer->isActive())
             continue;
         require(timer->isSingleShot(), "Waiting for the reader left a repeating timer running");
-        if (timer->objectName() != "rrKosyncDeadline") {
+        if (timer->objectName() != "kosyncDeadline") {
             require(readiness != Coordinator::Readiness::Hidden,
                     "Hidden reader kept a readiness timer");
             require(timer->interval() >= 1000, "Busy reader kept a fast readiness timer");
@@ -289,7 +314,7 @@ void finalUpload(const QString &path, bool timeout)
     current.queueSyncTime = true;
     int done = 0;
     owner.flush(true, [&] { ++done; });
-    auto *deadline = owner.findChild<QTimer *>("rrKosyncDeadline");
+    auto *deadline = owner.findChild<QTimer *>("kosyncDeadline");
     require(deadline && deadline->isActive() && deadline->interval() == 2000 && owner.finalPending()
                     && !oldUpload->isFinished() && http.replies.size() == 2 && done == 0
                     && radio->released == 0,
@@ -374,6 +399,7 @@ int main(int argc, char **argv)
     finalUpload(path, true);
     finalDuringRead(path);
     kosync::overrideAccount({});
+    discoveryKeepsAuthenticationBudget(directory.filePath("discovery.json"));
     std::puts(
             "PASS: book-scoped sync attempts own late replies, readiness and final upload handoffs");
 }

@@ -144,7 +144,7 @@ void captureChapters(ReaderFrame &result, Engine &engine, const std::function<bo
         bookPages(result.chapters);
         bookPages(result.chapterGraph);
     }
-    auto hints = engine.mainTextHints();
+    auto hints = engine.mainTextHints(true);
     bool deferred = false;
     if (!engine.validMainTextRange(hints.first, hints.second, &deferred))
         hints.second.clear();
@@ -198,9 +198,33 @@ void captureChapters(ReaderFrame &result, Engine &engine, const std::function<bo
     } else
         engine.mainTextMarks = marks;
     result.state["main_text_marks"] = engine.mainTextMarks;
+    const double fraction = engine.bookFraction();
+    const auto rough = fraction >= 0 ? engine.roughPages() : Engine::RoughPages{};
+    const bool wholeBookReady = fraction >= 0 && engine.fullDocumentReady();
+    result.mainTextPagesEstimated = false;
     QVector<int> bounds;
-    if (!first.isEmpty() || !after.isEmpty())
-        bounds = engine.bookPages({ first, after }, current, true);
+    if (!first.isEmpty() || !after.isEmpty()) {
+        const QStringList positions{ first, after };
+        // Once the chapter shows the exact whole-book page, measure its main-text
+        // offset and total in the same layout.
+        if (rough.pages > 0 && !rough.pagesEstimated) {
+            bounds = wholeBookReady ? engine.wholeBookPages(positions, current, true)
+                                    : engine.countedSpineBoundaryPages(first, after);
+        }
+        if (bounds.size() != positions.size() || (!first.isEmpty() && bounds[0] <= 0)
+            || (!after.isEmpty() && bounds[1] <= 0)) {
+            // A saved page map can know the whole total before the full layout
+            // is ready to place the main-text anchors on their exact pages.
+            result.mainTextPagesEstimated = fraction >= 0;
+            auto chapterBounds = engine.bookPages(positions, current, true);
+            for (int i = 0; i < qMin(bounds.size(), chapterBounds.size()); ++i) {
+                if (bounds[i] > 0)
+                    chapterBounds[i] = bounds[i];
+            }
+            if (!chapterBounds.isEmpty())
+                bounds = std::move(chapterBounds);
+        }
+    }
     const int firstPage = first.isEmpty() ? -1 : bounds.value(0, -1);
     int lastPage = after.isEmpty() ? -1 : bounds.value(1, -1);
     // A short interval can round to a single estimated page. Keep its source anchors.
@@ -217,12 +241,12 @@ void captureChapters(ReaderFrame &result, Engine &engine, const std::function<bo
     result.state["main_text_first"] = firstPage;
     result.state["main_text_last"] = lastPage;
     result.chapterTicks = wholeBookTicks(engine, first, after, deferred, current);
-    if (const double fraction = engine.bookFraction(); fraction >= 0) {
+    if (fraction >= 0) {
+        result.chapterPageCount = engine.chapterPageCount(current);
         result.state["book_fraction"] = fraction;
         result.state["whole_book_failed"] = engine.fullDocumentFailed();
-        result.state["whole_book_ready"] = engine.fullDocumentReady();
+        result.state["whole_book_ready"] = wholeBookReady;
         result.state["slice_start"] = engine.pageStart(0);
-        const auto rough = engine.roughPages();
         result.state["rough_page"] = rough.page;
         result.state["rough_pages"] = rough.pages;
         result.state["rough_item_page"] = rough.itemPage;
@@ -442,7 +466,12 @@ bool ReaderSession::publishPageEstimate(Engine &engine, const std::function<bool
                 // estimate goes with the next save.
                 // Ticks come once, from the prepared whole book: show them then.
                 const bool newTicks = frame.chapterTicks != estimate.chapterTicks;
-                bool changed = frame.chapters != estimate.chapters || newTicks
+                const bool newChapterPaging =
+                        frame.chapterPageCount.paging != estimate.chapterPageCount.paging;
+                const bool mainPagePrecisionChanged =
+                        frame.mainTextPagesEstimated != estimate.mainTextPagesEstimated;
+                bool changed = mainPagePrecisionChanged || frame.chapters != estimate.chapters
+                        || newTicks || newChapterPaging
                         || frame.chapterGraph != estimate.chapterGraph
                         || frame.totalWords != estimate.totalWords
                         || frame.mainWords != estimate.mainWords
@@ -456,9 +485,11 @@ bool ReaderSession::publishPageEstimate(Engine &engine, const std::function<bool
                 }
                 frame.chapters = estimate.chapters;
                 frame.chapterTicks = estimate.chapterTicks;
+                frame.chapterPageCount = estimate.chapterPageCount;
                 frame.chapterGraph = estimate.chapterGraph;
                 frame.totalWords = estimate.totalWords;
                 frame.mainWords = estimate.mainWords;
+                frame.mainTextPagesEstimated = estimate.mainTextPagesEstimated;
                 frame.contentsSelection = estimate.contentsSelection;
                 frame.graphSelection = estimate.graphSelection;
                 // Refresh for the first count, the exact count, or new spread labels.
@@ -478,8 +509,8 @@ bool ReaderSession::publishPageEstimate(Engine &engine, const std::function<bool
                     guard->showFullDocument(job);
                 // Saved locations can move to another spread even if both totals are the same.
                 if (changed
-                    && (shownCounts == 0 || step || newBookPages || newTicks
-                        || wasCounting != guard->paginationPending())
+                    && (shownCounts == 0 || step || newBookPages || newTicks || newChapterPaging
+                        || mainPagePrecisionChanged || wasCounting != guard->paginationPending())
                     && guard->updated)
                     guard->updated();
             },
@@ -966,7 +997,7 @@ void ReaderSession::open(OpenRequest request, std::function<void(OpeningResult)>
     retiring = false;
     loadingImage = false;
     preview_ = false;
-    openingPreview_ = false;
+    openingPreview_.reset();
     desiredChapterMode = -1;
     desiredSize = size;
     destination.clear();
@@ -1113,8 +1144,19 @@ void ReaderSession::open(OpenRequest request, std::function<void(OpeningResult)>
             Qt::QueuedConnection);
 }
 
+appearance::Patch ReaderSession::OpeningPreview::fontEdit() const
+{
+    const int choice = fontChoice.load();
+    if (choice > 0)
+        return appearance::Patch(qt::object({ { "font_pixels", choice } }));
+    if (choice < 0)
+        return appearance::Patch(qt::object({ { "font_face", faces.at(-1 - choice) } }));
+    return {};
+}
+
 void ReaderSession::openPreview(const ReaderSession &source, QSize size,
-                                std::function<void(QString)> finished)
+                                std::function<void(QString)> finished,
+                                std::function<void(ReaderSession &)> firstEdit)
 {
     if (ownsLease_)
         cancelSource();
@@ -1135,7 +1177,10 @@ void ReaderSession::openPreview(const ReaderSession &source, QSize size,
     turning = false;
     pendingTurn = 0;
     preview_ = true;
-    openingPreview_ = true;
+    const auto opening = std::make_shared<OpeningPreview>();
+    opening->size = size;
+    opening->faces = source.frame.fonts;
+    openingPreview_ = opening;
     // A preview starts with the visible book's settings and font catalog.
     // Edits can use them while the worker opens the isolated document.
     frame.state = source.frame.state;
@@ -1144,6 +1189,8 @@ void ReaderSession::openPreview(const ReaderSession &source, QSize size,
     desired = frame.state;
     desiredChapterMode = -1;
     desiredSize = size;
+    if (firstEdit)
+        firstEdit(*this);
     QPointer<ReaderSession> guard(this);
     const auto positions = positions_;
     const auto markup = markupRequest_;
@@ -1153,7 +1200,7 @@ void ReaderSession::openPreview(const ReaderSession &source, QSize size,
     kobalt::qt::invoke(
             engineWorker(),
             [guard, engine, book, size, finished, lease, job, positions, latest, markup,
-             markupGeneration, printed = usePublisherPageNumbers] {
+             markupGeneration, opening, printed = usePublisherPageNumbers] {
                 EngineJob activity;
                 if (latest->load() != job) {
                     return;
@@ -1163,9 +1210,21 @@ void ReaderSession::openPreview(const ReaderSession &source, QSize size,
                 diagnostic("preview-start");
                 QString error;
                 ReaderFrame result;
+                auto openedFont = opening->fontEdit();
+                const auto open = [&] {
+                    if (engine->openPreview(*book, size, &error, openedFont))
+                        return true;
+                    if (openedFont.fields().isEmpty() || lease->revoked() || latest->load() != job)
+                        return false;
+                    // If the new layout cannot open at this passage, let the
+                    // ordinary preview open first and apply the edit afterwards.
+                    openedFont = {};
+                    error.clear();
+                    return engine->openPreview(*book, size, &error);
+                };
                 if (!lease || lease->revoked())
                     result.error = strings::get("error.opening_interrupted");
-                else if (!engine->openPreview(*book, size, &error))
+                else if (!open())
                     result.error = error;
                 else if (latest->load() != job) {
                     diagnostic(
@@ -1180,14 +1239,15 @@ void ReaderSession::openPreview(const ReaderSession &source, QSize size,
                              { "failed", !result.error.isEmpty() } });
                 kobalt::qt::invoke(
                         qApp,
-                        [guard, result = std::move(result), finished, lease, job, size]() mutable {
+                        [guard, result = std::move(result), finished, lease, job, size,
+                         openedFont]() mutable {
                             if (!guard) {
                                 return;
                             }
                             guard->completeFrameMarkup(
                                     std::move(result), job, lease,
-                                    [guard, finished, lease, job,
-                                     size](ReaderFrame result) mutable {
+                                    [guard, finished, lease, job, size,
+                                     openedFont](ReaderFrame result) mutable {
                                         if (!guard || guard->revision != job
                                             || guard->lease_ != lease)
                                             return;
@@ -1197,10 +1257,12 @@ void ReaderSession::openPreview(const ReaderSession &source, QSize size,
                                                     strings::get("error.opening_interrupted");
                                         }
                                         const auto requested = guard->requestedAppearance();
+                                        const auto opened =
+                                                guard->displayedAppearance().settings.edited(
+                                                        openedFont);
                                         const bool edited =
-                                                requested != guard->displayedAppearance().settings
-                                                || guard->desiredSize != size;
-                                        guard->openingPreview_ = false;
+                                                requested != opened || guard->desiredSize != size;
+                                        guard->openingPreview_.reset();
                                         guard->running = false;
                                         guard->frame = result;
                                         guard->layoutReady_ = !result.image.isNull()
@@ -1752,21 +1814,21 @@ void ReaderSession::coverImage(QSize maximumSize, std::function<void(QImage)> fi
 }
 
 void ReaderSession::coverImage(QSize maximumSize, std::function<void(QImage, QFileInfo)> finished,
-                               QString preferredPath)
+                               QString preferredPath, bool preferEmbedded)
 {
     auto engine = engine_;
     const auto lease = lease_;
     QPointer<ReaderSession> guard(this);
     kobalt::qt::invoke(
             engineWorker(),
-            [engine, guard, lease, maximumSize, preferredPath, finished] {
+            [engine, guard, lease, maximumSize, preferredPath, preferEmbedded, finished] {
                 EngineJob activity;
                 QFileInfo before(preferredPath);
                 const auto bytes = before.size();
                 const auto modified = before.lastModified();
                 QString usedPath;
                 auto image = lease && !lease->revoked()
-                        ? engine->coverImage(maximumSize, preferredPath, &usedPath)
+                        ? engine->coverImage(maximumSize, preferredPath, &usedPath, preferEmbedded)
                         : QImage();
                 const QFileInfo after(usedPath);
                 const auto source = !usedPath.isEmpty() && before.isAbsolute() && before.isFile()
@@ -3081,7 +3143,7 @@ QString ReaderSession::displayBookPosition(const QString &style) const
         return screenLabel(label, usePublisherPageNumbers);
     return strings::get(usePublisherPageNumbers ? "stats.screen_of" : "stats.page_of")
             .arg(label)
-            .arg(headerfooter::pageTotal(mainPages(), bookPagesEstimated()));
+            .arg(headerfooter::pageTotal(mainPages(), mainPagesEstimated()));
 }
 
 void ReaderSession::chapterBoundaryActions(
@@ -3219,9 +3281,11 @@ void ReaderSession::setChapters(QVector<ChapterTarget> contents, QVector<Chapter
                                 || guard->revision != job || guard->running)
                                 return;
                             guard->frame.chapters = result.chapters;
+                            guard->frame.chapterPageCount = result.chapterPageCount;
                             guard->frame.chapterGraph = result.chapterGraph;
                             guard->frame.totalWords = result.totalWords;
                             guard->frame.mainWords = result.mainWords;
+                            guard->frame.mainTextPagesEstimated = result.mainTextPagesEstimated;
                             guard->frame.contentsSelection = result.contentsSelection;
                             guard->frame.graphSelection = result.graphSelection;
                             for (auto it = result.state.begin(); it != result.state.end(); ++it)
@@ -3423,10 +3487,26 @@ void ReaderSession::clearRenderProgress()
 
 void ReaderSession::request(bool appearanceChange, RenderReason reason)
 {
-    // Keep the opening job current. It renders the latest draft after the
-    // preview document is ready.
-    if (openingPreview_ && appearanceChange)
+    if (openingPreview_ && appearanceChange) {
+        int choice = 0;
+        if (desiredSize == openingPreview_->size) {
+            const int pixels = desired.value("font_pixels").toInt();
+            const auto face = desired.value("font_face").toString();
+            auto changed = frame.state;
+            if (pixels != frame.state.value("font_pixels").toInt() && pixels >= minimumFontPixels()
+                && pixels <= maximumFontPixels()) {
+                changed["font_pixels"] = pixels;
+                choice = pixels;
+            } else if (!face.isEmpty() && face != frame.state.value("font_face").toString()) {
+                changed["font_face"] = face;
+                choice = -1 - openingPreview_->faces.indexOf(face);
+            }
+            if (choice && !appearance::same(changed, desired))
+                choice = 0;
+        }
+        openingPreview_->fontChoice.store(choice);
         return;
+    }
     cancelPendingTurn();
     turning = false;
     if (appearanceChange) {

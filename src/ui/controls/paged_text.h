@@ -1,9 +1,11 @@
 #pragma once
+#include "ui/input/hold_timer.h"
 #include "ui/style/rich_text.h"
 #include <QTextDocument>
 #include <QTextBlock>
 #include <QMargins>
 #include <QWidget>
+#include <functional>
 
 namespace kobalt::ui {
 // Qt lays out rich text without a web view. Resources cannot start I/O while
@@ -19,6 +21,7 @@ class PagedText : public QWidget
 public:
     explicit PagedText(QWidget *parent = nullptr);
     void setHtml(const QString &html);
+    void setPlainText(const QString &text);
     void clear();
 
     const QString &html() const { return source; }
@@ -34,25 +37,46 @@ public:
     // set its text and font before it has its final size. The page is
     // clamped by that layout, so read pages() before relying on page().
     int pages() const;
+    // The pager takes space from the text only if it needs multiple pages.
+    void fitWithPager(const QRect &available, int pagerHeight);
+    // A single page takes only the height of its content and margins.
+    void fitToContent(const QRect &available);
 
     int page() const { return current; }
 
     void setPage(int number);
-    // The height the laid-out text needs at the current width, with margins.
-    int contentHeight() const;
+    QString wordAt(const QPoint &point) const;
+    std::function<void(QString)> wordHeld;
+    std::function<bool()> wordHoldAllowed;
+    void cancelWordHold();
+    QPair<int, int> wordSelection() const;
+    void setWordSelection(QPair<int, int> range);
 
 protected:
     void paintEvent(QPaintEvent *) override;
-    void resizeEvent(QResizeEvent *) override;
     void changeEvent(QEvent *event) override;
+    bool event(QEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
     mutable PrivateRichText document;
     mutable int current = 0;
     mutable bool stale = true;
+    mutable QSize layoutSize, fitSize;
+    int fitPagerHeight = 0, fitHeight = 0;
     int minimumLineHeight = 0;
     QMargins margins;
     QString source;
+    HoldTimer wordHold;
+    QPoint holdOrigin;
+    PrivateRichText::Word heldWord;
+    QPair<int, int> selectedWord;
+    PrivateRichText::Word wordHit(const QPoint &point) const;
+    void selectHeldWord();
+    QSize textSize(QSize size) const;
+    void fitGeometry(const QRect &available, int pagerHeight);
     void ensureLayout() const;
 };
 } // namespace kobalt::ui

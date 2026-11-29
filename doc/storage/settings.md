@@ -11,12 +11,15 @@
 
 Every key below is optional and keeps settings schema 1. Missing or invalid values use the default. Older builds ignore keys they do not know, unless a row says otherwise.
 
+Kobo OTA stores the selected channel in `update_channel`. Values are `stable`, `beta` and `nightly`. Missing or invalid values use Beta. `automatic_update_checks` is `true` when Daily is chosen; missing means off. `last_automatic_update_check` holds the local date of the last automatic check, so Kobalt checks at most once a day.
+
 ## Display, theme and orientation
 
 | Key | Values | Default | Notes |
 | --- | --- | --- | --- |
 | `ui_theme` | `classic`, `playful`, `notebook`, `custom` | see notes | A missing value selects Playful for the prototype's `playful_theme: true`, Custom for a primary font override or `ui_colorful_icons: true`, and Classic otherwise. Saving replaces the prototype flag and keeps the custom primary typeface. The monospace typeface and the header and footer typeface and weight do not depend on the theme. |
-| `ui_icon_style` | `monochrome`, `color`, `pastel`, `rings` | `monochrome` | A missing value uses `pastel` when the prototype's `ui_colorful_icons` is true. |
+| `ui_icon_style` | `plain`, `tiles`, `rings`, `soft_disc`, `keyline`, `inset_badge` | `plain` | The older `pastel` style selects tiles. |
+| `ui_icon_color` | `default`, `monochrome`, `color`, `nickel_red`, `nickel_blue` | `monochrome` | A missing color uses a previous combined color selection when present. Old colored icons, tiles and rings use Color Variety. |
 | `ui_palette` | `grayscale`, `blue`, `sage`, `sepia` | `grayscale` | Editing a theme preset replaces the saved custom font, weight and icon values together. |
 | `dark_mode` | Boolean | `false` | Dark theme for the reader and its pages. |
 | `ui_font_face` | font name | theme font | Sans-serif interface typeface, used by the Custom theme. This is the primary font override that `ui_theme` checks. At most 512 characters, as for every font key. |
@@ -25,7 +28,8 @@ Every key below is optional and keeps settings schema 1. Missing or invalid valu
 | `header_footer_added_weight` | `0`, `2`, `4`, `6`, `8` | `2` | Extra weight for header and footer text. |
 | `sideloaded_fonts_first` | Boolean | `false` | List sideloaded families first in all typeface pickers. |
 | `hide_tab_labels` | Boolean | `false` | The tab bar shows icons only. |
-| `screen_refresh` | `smart`, `1`, `chapter`, `6`, `10`, `20`, `manual` | `smart` | When a page turn flashes the screen. Smart flashes at a chapter start after at least 10 turns. Numbers flash every that many turns. Manual never flashes on a turn. Closing the menu with a tap on the page always flashes. |
+| `screen_refresh` | `smart`, `1`, `chapter`, `6`, `10`, `20`, `manual` | `smart` | When a page turn flashes the screen. Smart flashes at a chapter start after at least 10 turns. Numbers flash every that many turns. Manually skips scheduled cleanup on page turns. Closing the menu with a tap on the page requests cleanup. |
+| `page_turn_refresh_strength` | `standard`, `strong` | `standard` | On supported MediaTek Kobo displays, Strong uses a whole-screen update in full mode with the normal reading waveform. On supported BOOX devices, it requests GC for the changed reading area. It keeps the selected whole-screen cleanup frequency. |
 | `show_opening_cover` | Boolean | `true` | False shows the Kobalt logo while a book opens or reopens, also at native-reader handoff. Progress and status messages stay visible. |
 | `page_animations` | Boolean | `false` | Page turn animations on hosts that use the display's own animation. The saved value is the same in both themes. On the older i.MX display backend, dark mode turns animation off at runtime without saving a different value. |
 | `page_turn_animation` | `off`, `sweep` | `off` | Page turn animations on Android devices other than ONYX, which draw the animation in software. The earlier values `curl` and `fade` read as `sweep`. |
@@ -66,6 +70,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | `beautifier_initials`, `beautifier_spacing`, `beautifier_indent` | Boolean | `false` | Part of appearance and preview identity. Cached books keep their earlier initial markers until their cache is rebuilt. |
 | `normalize_page_margins`, `reduce_chapter_spacing` | Boolean | `true` | These replaced `avoid_wasteful_styling`. Migration copies its value to each missing rule. |
 | `normalize_text_colors` | Boolean | `false` | Sets publisher text to black in light mode and white in dark mode, and clears publisher backgrounds. Part of appearance and preview identity. |
+| `normalize_light_weights` | Boolean | `false` | Uses regular weight for light text in all reading fonts. Part of appearance and layout identity. |
 | `book_normalization_preset` | `recommended`, `full`, `custom` | matching preset | Recommended turns on only the two spacing rules. Full turns on every rule. A missing value selects the preset that matches the saved rules, or Custom. An explicit Custom stays Custom. |
 | `text_presets` | array, at most 8 | 4 bundled examples | See [Text presets](#text-presets). |
 | `new_book_text` | `book`, `last` or a preset `id` | follows `inherit_text_layout` | Kobalt keeps writing `inherit_text_layout` for older builds. |
@@ -88,10 +93,11 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | --- | --- | --- | --- |
 | `header_footer` | `default`, `alternative_a`, `alternative_b`, `phone`, `custom` | see notes | Phone has no header and the usual chapter-pages-left and book-percentage footer. It is the default only on screens with a short edge under 3.4 inches, and only when nothing about headers and footers was saved. Explicit choices survive device detection and rotation. Older builds do not know `phone` and can fall back to their default preset. |
 | `header_footer_custom` | object | none | The Custom layout: the six slots (`top_left` to `bottom_right`), `progress_bar`, the optional `progress_bar_position` (`bottom` or `top`; missing or unknown means `bottom`, which is what older builds draw), the optional `progress_bar_ticks` (missing means no chapter ticks, as in older builds), `uppercase`, and the header and footer sizes. Used when `header_footer` is `custom`. |
+| Custom slot options | `align_to_margin`, `greyscale` | off | Each key stores an array of booleans in slot order. Margin alignment applies only to left and right slots. Older builds ignore these keys and may drop them when saving the Custom layout. |
 | `header_footer_text` | object | Medium, or the stored Custom size | Holds `header_size`, `footer_size`, `header_font_size` and `footer_font_size` apart from the preset. The first preset or size edit saves the current sizes. Preset changes then keep them, and size changes do not overwrite Custom. |
 | `strip_padding` | 0 to 48 (300 PPI pixels) | 0 | Extra height shared by both strips in Custom layouts and `header_footer_text`. Independent of the font size. Older builds may drop these optional fields when saving. |
 | `header_font_size`, `footer_font_size` | `24` to `48` (300 PPI pixels) | legacy size | Stored in Custom layouts and in `header_footer_text`. A missing value uses the legacy Small, Medium or Large size (24, 26 or 28). Off hides the strip and keeps its size. Saving also writes the legacy size string, or Off. Older builds may drop the numeric fields when they save. |
-| Custom slot values | includes `page_turn_time`, `chapter_load_time`, `battery_percent_only` | | `battery_percent_only` shows the percentage without the icon. `battery_percent` keeps the icon. An older build shows an unknown slot as Nothing and keeps the rest of the layout. It saves `nothing` for that slot only when the user edits the Custom layout in that build. |
+| Custom slot values | includes `page_turn_time`, `chapter_load_time`, `battery_percent_only`, `book_pages_left` | | `battery_percent_only` shows the percentage without the icon. `battery_percent` keeps the icon. An older build shows an unknown slot as Nothing and keeps the rest of the layout. It saves `nothing` for that slot only when the user edits the Custom layout in that build. |
 | `header_footer_percentage_format` | `whole`, `decimal` | `whole` | Decimal shows one decimal place in the header, the footer and their previews. Both count the current page and round down. |
 | `time_remaining_format` | `detailed`, `approximate` | `detailed` | Display only. Applies to the header, the footer and Kobalt sleep screens. Does not change the stored pace or cache identity. |
 | `secondary_page_numbers` | `roman`, `arabic`, `letters`, `prefixed`, `upper_roman` | `upper_roman` | Front matter and back matter each count from the start. |
@@ -106,7 +112,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | `page_navigation` | `taps_and_swipes`, `taps_only`, `swipes_only`, `buttons_only` | `taps_and_swipes` | How pages turn. `buttons_only` needs page buttons; without them the saved value acts as the default. One-handed tap zones turn Taps only and Buttons only into Taps and swipes. |
 | `tap_zones` | `left_right`, `reversed`, `top_bottom`, `one_handed` | `left_right` | Where taps turn pages. The middle zone always opens the menu. |
 | `navigation_bar_buttons` | `chapters`, `pages` | `chapters` | Whether the jump buttons of the Navigate page bar move by chapter or by page. |
-| `default_menu_view` | `none`, `seek`, `stats` | `none` | View shown when the reading menu opens. Older profiles map `pin_stats` to `stats` and `show_navigation_thumbnails` to `seek`. |
+| `default_menu_view` | `minimal`, `none`, `seek`, `stats` | `minimal` | View shown when the reading menu opens. `none` selects Standard, the former Default style. Older profiles map enabled `pin_stats` to `stats` and enabled `show_navigation_thumbnails` to `seek`. |
 | `annotation_interaction` | `toggle`, `quick` | `toggle` | Toggle: holding text highlights only in Annotate mode, and otherwise looks it up. Quick: holding text always offers highlight, note and lookup, and the Annotate button is hidden. |
 | `minimal_annotation_mode` | Boolean | `false` | Hides the annotation bar. |
 | `marks_sort` | `position`, `newest`, `oldest` | `position` | Shared sort order of the Bookmarks, Annotations and My Words lists. |
@@ -140,12 +146,12 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 
 ## Feature toggles
 
-- `disable_navigate`, `disable_stats`, `disable_annotations`, `disable_bookmarks`, `disable_kosync`, `disable_words`, `disable_highlight_links` and `disable_activity` are Booleans, default false. They hide parts of the interface.
+- `disable_navigate`, `disable_stats`, `disable_annotations`, `disable_bookmarks`, `disable_kosync`, `disable_words`, `disable_highlight_links`, `disable_activity` and `disable_menu_book_progress` are Booleans, default false. They hide parts of the interface.
 - `disable_kosync` also stops KOSync activity. `disable_words` also stops saving looked-up words.
 - `disable_highlight_links` hides manual link discovery. It does not change `tappable_links`, long-press Follow link or saved annotations.
 - Hiding Stats also hides Activity. The Activity value itself does not change.
 - Hiding a part resets the settings that depend on it:
-  - Navigate or Stats as the default menu view resets to None.
+  - Navigate or Stats as the default menu view resets to Minimal.
   - Hiding Navigate resets its button action.
   - Hiding Stats resets Compact chapter graphs.
   - Hiding Annotations resets Minimal annotation mode.

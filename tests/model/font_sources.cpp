@@ -11,6 +11,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <lvfntman.h>
+#include <algorithm>
 
 using namespace kobalt;
 
@@ -80,7 +82,30 @@ int main(int argc, char **argv)
     FontSources sources{ { root + "/ebook-core/Regular.ttf" },
                          root + "/system",
                          root + "/sideload" };
-    const auto catalog = discoverReadingFonts(sources);
+    const auto file = sources.bundled.first();
+    const lString8 fontPath(file.toUtf8().constData());
+    expect(InitFontManager(lString8()) && fontMan->RegisterFont(fontPath),
+           "register variable font directly");
+    const auto eagerHash = fontMan->GetFontListHash(-1);
+    ShutdownFontManager();
+    expect(InitFontManager(lString8()), "initialize registration from catalog metadata");
+    std::shared_ptr<const LVFontFace> metadata;
+    QStringList inspectedFiles;
+    auto repeatedSources = sources;
+    repeatedSources.bundled += sources.bundled;
+    const auto catalog =
+            discoverReadingFonts(repeatedSources, [&](const QString &path, FT_FaceRec_ *face) {
+                metadata = fontMan->InspectOpenFont(lString8(path.toUtf8().constData()), face);
+                inspectedFiles.append(path);
+            });
+    expect(inspectedFiles == sources.bundled,
+           "only the selected copy of each file is passed to the engine");
+    expect(QFile::remove(file), "remove the test copy after catalog discovery");
+    expect(metadata && fontMan->RegisterInspectedFont(*metadata),
+           "register inspected metadata after the font file and catalog library are gone");
+    expect(fontMan->GetFontListHash(-1) == eagerHash,
+           "catalog and direct registration give the same variable-font cache hash");
+    ShutdownFontManager();
     expect(catalog.size() == 1, "duplicate families respect source precedence");
     expect(catalog.first().origin == FontOrigin::Recommended,
            "bundled reading font takes precedence");
@@ -114,6 +139,17 @@ int main(int argc, char **argv)
                    test::readerAssets().file("fonts/ebook-core/NV_Bitter-Regular.ttf"),
                    kfDirectory + "/KF_Bitter.ttf", "NV Bitter", "KF Bitter"),
            "create name-only KF catalog fixture");
+    expect(test::renamedFontFixture(
+                   test::readerAssets().file("fonts/ebook-core/NV_Bitter-Regular.ttf"),
+                   kfDirectory + "/KF_Libron.ttf", "NV Bitter", "KF Libron"),
+           "create registered legacy family for a live font choice");
+    // Optional core fonts can be absent from the installed bundle.
+    auto &bundled = inputs.sources.bundled;
+    bundled.erase(std::remove_if(bundled.begin(), bundled.end(),
+                                 [](const QString &path) {
+                                     return QFileInfo(path).fileName().startsWith("Libron-");
+                                 }),
+                  bundled.end());
     inputs.sources.sideloadDirectory = kfDirectory;
     EngineDocument model(inputs);
     bool registered = false;
@@ -142,12 +178,22 @@ int main(int argc, char **argv)
            "hidden KF family remains registered in the rendering catalog");
     book.seek(0);
     expect(model.open(book.readAll(), QSize(800, 1000),
-                      qt::object({ { "font_face", "KF Bitter" } }), &error),
+                      qt::object({ { "font_face", "KF Bitter" },
+                                   { "default_font_face", "KF Bitter" } }),
+                      &error),
            qPrintable(error));
     expect(model.fontFace() == "KF Bitter"
                    && model.state().value("font_face").toString() == "KF Bitter"
                    && !model.image(model.page()).isNull(),
            "saved KF choice retains its identity and renders");
+    expect(model.fontFaces().contains("KF Libron"), "legacy font is available in this bundle");
+    EngineDocument preview(inputs);
+    const appearance::Patch liveFont({ { "font_face", "KF Libron" } });
+    if (!preview.openPreview(model, QSize(800, 1000), &error, liveFont)) {
+        expect(preview.openPreview(model, QSize(800, 1000), &error), qPrintable(error));
+        expect(preview.applyAppearance(liveFont), "apply the registered face after opening");
+    }
+    expect(preview.fontFace() == "KF Libron", "cold preview preserves a live legacy font choice");
     auto changed = sources;
     changed.systemFiles.clear();
     expect(!(changed == sources), "prepared font paths participate in source identity");

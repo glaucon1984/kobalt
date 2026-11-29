@@ -22,6 +22,8 @@ Settings > Styling includes Book normalization (experimental).
 
 - Normalize text colors replaces publisher text colors with pure black in light mode and pure white in dark mode. Publisher background colors become transparent so text stays readable on the theme background. Glyph edges keep antialiasing. Images keep their existing rendering and dark-mode behavior. Recommended leaves this rule off; Full enables it. The original book stays unchanged.
 
+- Normalize light font weights brings weights below regular up to regular in any reading font, including Publisher Fonts. It also raises a selected variable weight below regular for rendering, up to the highest weight the font supports. Turning off the rule restores the saved weight. Recommended leaves it off and Full enables it. Existing settings keep the rule off until you enable it or choose Full again.
+
 ## Custom book styles
 
 - `userstyle.css` adds your own CSS to every book. Use it for changes that the Text and Layout panels do not offer, such as paragraph indentation or heading alignment. It changes book content only, not the reader interface.
@@ -32,7 +34,7 @@ Kobalt does not create the file or ship a default. Create it as a plain text fil
 
 | Platform | Location |
 |---|---|
-| Kobo | `.adds/kobalt/userstyle.css` on the Kobo drive |
+| Kobo | `.adds/kobalt/userdata/userstyle.css` on the Kobo drive, beside `settings.json` |
 | macOS development app | `~/Library/Application Support/Kobalt/Kobalt/config/userstyle.css`, beside `reader-settings.json` |
 | Android | The app-private `config/` directory. There is no in-app file picker or editor. |
 

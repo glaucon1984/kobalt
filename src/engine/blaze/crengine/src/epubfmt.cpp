@@ -52,6 +52,7 @@ public:
 #include "../../extensions/spine_fallback.h"
 #include "../../extensions/dtbook.h"
 #include "../../extensions/nav_labels.h"
+#include "../../extensions/ncx_page_list.h"
 
 //static void dumpZip( LVContainerRef arc ) {
 //    lString32 arcName = LVExtractFilenameWithoutExtension( arc->GetName() );
@@ -608,6 +609,9 @@ static LVByteArrayRef try_buffer_decompress(LVByteArrayRef packed) {
         return packed;
 
     const unsigned MINIMAL_CHUNK_SIZE = 1024;
+    // Blaze: a font that inflates past the embedded font limit is not opened. Upstream
+    // inflates without a limit and copies the whole output for every kilobyte it adds.
+    const unsigned OUTPUT_LIMIT = LVFontManager::MaxEmbeddedFontBytes;
 
     LVByteArrayRef unpacked(new LVByteArray());
     unpacked->reserve(MINIMAL_CHUNK_SIZE);
@@ -631,6 +635,8 @@ static LVByteArrayRef try_buffer_decompress(LVByteArrayRef packed) {
             break;
         case Z_STREAM_END:
             /* The end… */
+            if (zstrm.total_out > OUTPUT_LIMIT)
+                goto end;
             if (zstrm.total_out > (unsigned)unpacked->length())
                 unpacked->addSpace(zstrm.total_out - unpacked->length());
             assert(zstrm.total_in == (unsigned)packed->length());
@@ -643,11 +649,26 @@ static LVByteArrayRef try_buffer_decompress(LVByteArrayRef packed) {
         if (Z_BUF_ERROR == zerr || zstrm.avail_out < MINIMAL_CHUNK_SIZE) {
             if (zstrm.total_out > (unsigned)unpacked->length())
                 unpacked->addSpace(zstrm.total_out - unpacked->length());
-            unpacked->reserve(MINIMAL_CHUNK_SIZE + zstrm.total_out + 2 * zstrm.avail_in);
+            if (zstrm.total_out > OUTPUT_LIMIT)
+                goto end;
+            // Blaze: at least double the buffer, so the copies stay linear in the output.
+            unsigned wanted = MINIMAL_CHUNK_SIZE + zstrm.total_out + 2 * zstrm.avail_in;
+            if (wanted < 2 * (unsigned)unpacked->size())
+                wanted = 2 * (unsigned)unpacked->size();
+            if (wanted > OUTPUT_LIMIT + MINIMAL_CHUNK_SIZE)
+                wanted = OUTPUT_LIMIT + MINIMAL_CHUNK_SIZE;
+            unpacked->reserve(wanted);
             zstrm.avail_out = unpacked->size() - zstrm.total_out;
             zstrm.next_out = unpacked->get() + zstrm.total_out;
         }
-        zerr = inflate(&zstrm, Z_FINISH);
+        {
+            // Blaze: input that ends inside the stream gives Z_BUF_ERROR without progress.
+            const uLong before_in = zstrm.total_in, before_out = zstrm.total_out;
+            zerr = inflate(&zstrm, Z_FINISH);
+            if (Z_BUF_ERROR == zerr && zstrm.total_in == before_in && zstrm.total_out == before_out
+                    && zstrm.avail_out > 0)
+                goto end;
+        }
     }
 
 end:
@@ -1699,11 +1720,12 @@ bool ImportEpubDocument( LVStreamRef stream, ldomDocument * m_doc, LVDocViewCall
                 appender.setFragmentType(); // unset
                 if ( !koblazeSpineItemLoaded((int)i) ) {
                     // Blaze: keep an empty DocFragment so saved positions retain their spine indices.
-                    LVStreamRef mstream = LVCreateMemoryStream();
-                    lString8 s("<html><body></body></html>");
-                    mstream->Write(s.c_str(), s.length(), NULL);
-                    LVHTMLParser mparser(mstream, &appender);
-                    mparser.Parse();
+                    appender.OnStart(NULL);
+                    appender.OnTagOpenNoAttr(U"", U"html");
+                    appender.OnTagOpenNoAttr(U"", U"body");
+                    appender.OnTagClose(U"", U"body");
+                    appender.OnTagClose(U"", U"html");
+                    appender.OnStop();
                     fragmentCount++;
                     continue;
                 }
@@ -1893,7 +1915,8 @@ bool ImportEpubDocument( LVStreamRef stream, ldomDocument * m_doc, LVDocViewCall
             codeBase.append(1, U'/');
         appender.setCodeBase(codeBase);
         if ( !stream.isNull() ) {
-            ldomDocument * ncxdoc = LVParseXMLStream( stream );
+            // Blaze: the EPUB 3 navigation document may already supply the TOC.
+            ldomDocument * ncxdoc = has_toc ? blaze::parseNcxPageList(stream) : LVParseXMLStream(stream);
             if ( ncxdoc!=NULL ) {
                 if ( !has_toc ) {
                     ldomNode * navMap = ncxdoc->nodeFromXPath( cs32("ncx/navMap"));

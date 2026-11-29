@@ -15,6 +15,11 @@
 #include "window_presentation.h"
 #include <QPointer>
 #include <QSettings>
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#  include "../nickel-qt5/refresh.h"
+#else
+#  include "../nickel-qt6/refresh.h"
+#endif
 #ifndef KOBALT_READER_HARDWARE
 #  include <QDateTime>
 #  include "support/qt_compat.h"
@@ -57,24 +62,31 @@ NativeWifiPowerBindings wifiPowerBindings(const std::function<bool()> &nickelSyn
     return result;
 }
 
-QString syncDeviceModel()
+const void *currentDevice()
 {
     const auto current = reinterpret_cast<const void *(*)()>(
             dlsym(RTLD_DEFAULT, "_ZN6Device16getCurrentDeviceEv"));
-    const auto *device = current ? current() : nullptr;
+    return current ? current() : nullptr;
+}
+
+struct DeviceModel
+{
+    const char *predicate;
+    const char *name;
+    ReaderBrand brand = ReaderBrand::Kobo;
+};
+
+const DeviceModel *deviceModel(const void *device)
+{
     if (!device)
-        return QStringLiteral("Kobo");
+        return nullptr;
 
     // Prefer the specific variants before their shared hardware families.
-    const struct
-    {
-        const char *predicate;
-        const char *name;
-    } models[] = {
+    static const DeviceModel models[] = {
         { "_ZNK6Device11isSpaKoboBWEv", "Kobo Clara BW" },
-        { "_ZNK6Device13isSpaTolinoBWEv", "tolino shine" },
-        { "_ZNK6Device17isSpaTolinoColourEv", "tolino shine color" },
-        { "_ZNK6Device13isMonzaTolinoEv", "tolino vision color" },
+        { "_ZNK6Device13isSpaTolinoBWEv", "tolino shine", ReaderBrand::Tolino },
+        { "_ZNK6Device17isSpaTolinoColourEv", "tolino shine color", ReaderBrand::Tolino },
+        { "_ZNK6Device13isMonzaTolinoEv", "tolino vision color", ReaderBrand::Tolino },
         { "_ZNK6Device9isSpaKoboEv", "Kobo Clara Colour" },
         { "_ZNK6Device11isMonzaKoboEv", "Kobo Libra Colour" },
         { "_ZNK6Device8isCondorEv", "Kobo Elipsa 2E" },
@@ -92,9 +104,18 @@ QString syncDeviceModel()
         const auto matches =
                 reinterpret_cast<bool (*)(const void *)>(dlsym(RTLD_DEFAULT, model.predicate));
         if (matches && matches(device))
-            return QString::fromLatin1(model.name);
+            return &model;
     }
-    return QStringLiteral("Kobo");
+    return nullptr;
+}
+
+ReaderBrand deviceBrand(const void *device, const DeviceModel *model)
+{
+    const auto isTolino =
+            reinterpret_cast<bool (*)(const void *)>(dlsym(RTLD_DEFAULT, "_ZNK6Device8isTolinoEv"));
+    if (device && isTolino)
+        return isTolino(device) ? ReaderBrand::Tolino : ReaderBrand::Kobo;
+    return model ? model->brand : ReaderBrand::Other;
 }
 
 class Light final : public LightControls
@@ -226,6 +247,12 @@ private:
 
 } // namespace
 
+ReaderBrand readerBrand()
+{
+    const auto *device = currentDevice();
+    return deviceBrand(device, deviceModel(device));
+}
+
 ReaderHostServices readerHostServices()
 {
     ReaderHostServices result;
@@ -245,7 +272,12 @@ ReaderHostServices readerHostServices()
     result.pluginDirectory = [] { return QStringLiteral(KOBALT_CONFIG_DIR "/plugins"); };
     result.pluginDataDirectory = [] { return QStringLiteral(KOBALT_CONFIG_DIR "/plugin-data"); };
     result.pluginFolderLabel = QStringLiteral(".adds/kobalt/plugins");
-    result.deviceName = syncDeviceModel();
+    const auto *device = currentDevice();
+    const auto *model = deviceModel(device);
+    result.deviceName = model ? QString::fromLatin1(model->name) : QStringLiteral("Kobo");
+    result.brand = deviceBrand(device, model);
+    // Tolino can cache the first reading page as the full-size book cover.
+    result.preferEmbeddedSleepCover = result.brand == ReaderBrand::Tolino;
     result.colorDisplay = [] { return pageAnimationPanel() == AnimationPanel::Color; };
     result.downloadableDictionaries = false;
     result.browserAvailable = nativeReaderBrowserAvailable;
@@ -277,6 +309,14 @@ ReaderHostServices readerHostServices()
     result.suspended = NativeLifecycle::suspended;
     result.lightAvailable = NativeLight::available;
     result.animationSupport = pageAnimationSupport;
+    if (platform::nativeFlush
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        || platform::nativeFlush32
+#endif
+    ) {
+        result.screenRefreshSupported = [] { return true; };
+        result.strongPageTurnRefreshSupported = strongPageTurnRefreshSupported;
+    }
     result.cancelAnimation = cancelPageAnimation;
     result.light = [](QWidget *anchor) { return std::make_unique<Light>(anchor); };
     result.dictionary = [] {

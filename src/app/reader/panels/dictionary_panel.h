@@ -20,8 +20,9 @@ class DictionaryPanel : public ui::Panel
 public:
     explicit DictionaryPanel(QWidget *parent, KeyboardFactory makeKeyboard = {});
     std::function<void()> dismissed;
+    std::function<void()> backRequested;
     std::function<void(QString)> chosen;
-    std::function<void(QString)> requested, searchRequested;
+    std::function<void(QString)> requested, searchRequested, nestedRequested;
     std::function<void(const QFont &)> prepareEditorFont;
     // The My Words cell uses a checkbox to show whether the word is saved.
     // Hidden while `available` is false, such as without a definition.
@@ -39,7 +40,15 @@ public:
     // With `first`, the sheet opens on that plugin's card, and the chooser leads to the
     // definition as it does after a card was chosen.
     void open(const QString &word, const DictionaryResult &result, const QRect &selection,
+              bool canGoBack = false, int definitionPage = 0, QPair<int, int> definitionWord = {},
               const plugins::Card *first = nullptr);
+
+    int definitionPage() const { return text->page(); }
+
+    QPair<int, int> definitionWord() const { return text->wordSelection(); }
+
+    // Whether a plugin's card stands in place of the definition.
+    bool showsCard() const { return showingCard; }
     // Adds a plugin's answer to the chooser and marks the chooser button; a card from the
     // same plugin replaces its earlier one.
     void addPluginCard(const plugins::Card &card);
@@ -59,7 +68,7 @@ private:
     KeyboardFactory keyboardFactory;
     std::unique_ptr<KeyboardController> keyboard;
     // On a narrow sheet, `actions` opens a menu with edit, search and save.
-    ui::CellButton *dictionary, *close, *edit, *submit, *search, *actions;
+    ui::CellButton *dictionary, *back, *close, *edit, *submit, *search, *actions;
     ui::CheckCellButton *save;
     // Marks the chooser button while a plugin card is available.
     QWidget *pluginMarker;
@@ -70,6 +79,7 @@ private:
     QRect selection;
     bool editing = false;
     bool showingCard = false;
+    bool canGoBack = false, hasDefinition = false;
     QLabel *headword, *editHint;
     QString word, bookFamily, language, definitionFamily;
     QVector<plugins::Card> cards;

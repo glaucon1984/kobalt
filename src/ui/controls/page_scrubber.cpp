@@ -138,19 +138,19 @@ protected:
 PageScrubber::PageScrubber(QWidget *parent)
     : QWidget(parent), position(new SettingSlider(this, 0, 0))
 {
-    setObjectName("rrPageScrubber");
+    setObjectName("pageScrubber");
     setAttribute(Qt::WA_NoSystemBackground);
     setAttribute(Qt::WA_AcceptTouchEvents);
     indicator = new SettingSlider(this, 0, 100);
     indicator->setReadOnlyIndicator(true);
     indicator->setDotMarkers(true);
-    indicator->setObjectName("rrBookPositionIndicator");
+    indicator->setObjectName("bookPositionIndicator");
     indicator->setAccessibleName(strings::get("reader.book_position"));
     indicator->hide();
     preceding = new NavigationButton<PageThumbnail>(this);
     following = new NavigationButton<PageThumbnail>(this);
-    preceding->setObjectName("rrPreviewPreviousPage");
-    following->setObjectName("rrPreviewNextPage");
+    preceding->setObjectName("previewPreviousPage");
+    following->setObjectName("previewNextPage");
     preceding->setAccessibleName(strings::get("common.previous_page"));
     following->setAccessibleName(strings::get("common.next_page"));
     for (auto *thumbnail : { preceding, following }) {
@@ -188,29 +188,30 @@ PageScrubber::PageScrubber(QWidget *parent)
         readerStyle(result, "QPushButton{border:none;padding:0;min-height:0;}");
         return result;
     };
-    auto *back = button("rrNavigationPrevious", ControlIcon::Previous,
+    auto *back = button("navigationPrevious", ControlIcon::Previous,
                         strings::get("common.previous_page"));
-    auto *forward = button("rrNavigationNext", ControlIcon::Next, strings::get("common.next_page"));
+    auto *forward =
+            button("navigationNext", ControlIcon::Next, strings::get("common.next_page"));
     previous = back;
     next = forward;
-    zoomOut = button("rrScrubberZoomOut", ControlIcon::Minus, strings::get("reader.zoom_out"));
-    zoomIn = button("rrScrubberZoomIn", ControlIcon::Plus, strings::get("reader.zoom_in"));
+    zoomOut = button("scrubberZoomOut", ControlIcon::Minus, strings::get("reader.zoom_out"));
+    zoomIn = button("scrubberZoomIn", ControlIcon::Plus, strings::get("reader.zoom_in"));
     connect(previous, &QPushButton::clicked, this, [this] { step(-1); });
     connect(next, &QPushButton::clicked, this, [this] { step(1); });
     connect(zoomOut, &QPushButton::clicked, this, [this] { zoom(-1); });
     connect(zoomIn, &QPushButton::clicked, this, [this] { zoom(1); });
     overview = new RangeOverview(this);
-    overview->setObjectName("rrScrubberOverview");
+    overview->setObjectName("scrubberOverview");
     overview->setAccessibleName(strings::get("reader.zoom_overview"));
     overview->moved = [this](int first) { pan(first); };
     rangeLabel = new PrivateTextLabel(this);
-    rangeLabel->setObjectName("rrScrubberRange");
+    rangeLabel->setObjectName("scrubberRange");
     overviewLabel = new PrivateTextLabel(this);
-    overviewLabel->setObjectName("rrScrubberOverviewLabel");
+    overviewLabel->setObjectName("scrubberOverviewLabel");
     rangeStart = new PrivateTextLabel(this);
-    rangeStart->setObjectName("rrScrubberRangeStart");
+    rangeStart->setObjectName("scrubberRangeStart");
     rangeEnd = new PrivateTextLabel(this);
-    rangeEnd->setObjectName("rrScrubberRangeEnd");
+    rangeEnd->setObjectName("scrubberRangeEnd");
     overviewStart = new PrivateTextLabel(this);
     overviewStart->setText(QStringLiteral("1"));
     overviewEnd = new PrivateTextLabel(this);
@@ -227,7 +228,7 @@ PageScrubber::PageScrubber(QWidget *parent)
     for (auto *label : { rangeEnd, overviewEnd }) {
         label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     }
-    position->setObjectName("rrBookPosition");
+    position->setObjectName("bookPosition");
     position->setAccessibleName(strings::get("reader.book_position"));
     position->setDotMarkers(true);
     connect(position, &QSlider::valueChanged, this, [this](int page) {
@@ -243,14 +244,14 @@ PageScrubber::PageScrubber(QWidget *parent)
     renderTimer.setInterval(100);
     connect(&renderTimer, &QTimer::timeout, this, [this] { requestPreview(); });
     captionBackground = new Panel(this, Qt::TopEdge);
-    captionBackground->setObjectName("rrScrubberCaptionBackground");
+    captionBackground->setObjectName("scrubberCaptionBackground");
     captionBackground->setAttribute(Qt::WA_TransparentForMouseEvents);
     captionBackground->setEdgeWidth(metrics::chrome::heavyRule);
     captionBackground->setFill(QPalette::Base);
     captionBackground->setDividers(Qt::BottomEdge);
     captionBackground->hide();
     chapterLabel = new PrivateTextLabel(this);
-    chapterLabel->setObjectName("rrPreviewChapterCaption");
+    chapterLabel->setObjectName("previewChapterCaption");
     chapterLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     chapterLabel->setAlignment(Qt::AlignCenter);
     captionLabel(chapterLabel, scrubber::text);
@@ -262,7 +263,7 @@ PageScrubber::PageScrubber(QWidget *parent)
     overviewRule->setSoftEdges(true);
     overviewRule->setAttribute(Qt::WA_TransparentForMouseEvents);
     overviewRule->setFill(QPalette::Base);
-    auto *disclosure = button("rrScrubberOverviewToggle", ControlIcon::Up,
+    auto *disclosure = button("scrubberOverviewToggle", ControlIcon::Up,
                               strings::get("reader.expand_book_map"));
     disclosure->setFill(QPalette::Base);
     overviewToggle = disclosure;
@@ -281,7 +282,7 @@ PageScrubber::PageScrubber(QWidget *parent)
     barRule->setFill(QPalette::Base);
     actions = new QWidget(this);
     actions->setAttribute(Qt::WA_NoSystemBackground);
-    actions->setObjectName("rrScrubberActions");
+    actions->setObjectName("scrubberActions");
     linksRule = new Panel(actions);
     returnRule = new Panel(actions);
     imageRule = new Panel(actions);
@@ -297,18 +298,18 @@ PageScrubber::PageScrubber(QWidget *parent)
         result->hide();
         return result;
     };
-    linksAction = action("rrScrubberLinks", ControlIcon::Link);
-    returnAction = action("rrScrubberReturn", ControlIcon::Undo);
-    imageAction = action("rrScrubberImage", ControlIcon::FitImage);
+    linksAction = action("scrubberLinks", ControlIcon::Link);
+    returnAction = action("scrubberReturn", ControlIcon::Undo);
+    imageAction = action("scrubberImage", ControlIcon::FitImage);
     stay = new NavigationButton<DismissButton>(actions);
-    stay->setObjectName("rrScrubberStay");
+    stay->setObjectName("scrubberStay");
     stay->setAccessibleName(strings::get("reader.stay_here"));
     stay->setContentsMargins(0, int(scrubber::actionTop) + int(metrics::control::border), 0,
                              metrics::control::border);
     readerStyle(stay, "QPushButton{border:none;padding:0;min-height:0;}");
     stay->hide();
     dismissImage = new NavigationButton<DismissButton>(actions);
-    dismissImage->setObjectName("rrScrubberImageDismiss");
+    dismissImage->setObjectName("scrubberImageDismiss");
     dismissImage->setAccessibleName(strings::get("image.dismiss_suggestion"));
     dismissImage->setContentsMargins(stay->contentsMargins());
     readerStyle(dismissImage, "QPushButton{border:none;padding:0;min-height:0;}");
@@ -920,20 +921,19 @@ void PageScrubber::resizeEvent(QResizeEvent *)
 
 int PageScrubber::actionsHeight() const
 {
-    return linksAction->isHidden() && returnAction->isHidden() && imageAction->isHidden()
-            ? 0
-            : int(scrubber::actionTop + scrubber::actionHeight);
+    return actions->isHidden() ? 0 : actions->height();
 }
 
-void PageScrubber::setLinksAction(const QString &label)
+void PageScrubber::setLinksAction(const QString &label, const QString &compact)
 {
-    requestedLinksLabel = label;
+    requestedLinksLabels = { label, compact };
     syncActions();
 }
 
-void PageScrubber::setReturnAction(const QString &label, const QString &note)
+void PageScrubber::setReturnAction(const QString &label, const QString &note,
+                                   const QString &compact)
 {
-    requestedReturnLabel = label;
+    requestedReturnLabels = { label, compact };
     requestedReturnNote = note;
     syncActions();
 }
@@ -951,20 +951,16 @@ void PageScrubber::syncActions()
     if (chapterBar && selecting() && !ready && !preview.isNull())
         return;
     bool changed = false;
-    if (linksAction->text() != requestedLinksLabel) {
-        linksAction->setText(requestedLinksLabel);
-        linksAction->setAccessibleName(requestedLinksLabel);
-        linksAction->setVisible(!requestedLinksLabel.isEmpty());
+    if (linksLabels != requestedLinksLabels) {
+        linksLabels = requestedLinksLabels;
+        linksAction->setAccessibleName(linksLabels.full);
         changed = true;
     }
-    if (returnAction->text() != requestedReturnLabel
-        || returnAction->caption() != requestedReturnNote) {
-        returnAction->setText(requestedReturnLabel);
+    if (returnLabels != requestedReturnLabels || returnAction->caption() != requestedReturnNote) {
+        returnLabels = requestedReturnLabels;
         returnAction->setCaption(requestedReturnNote);
-        returnAction->setAccessibleName(requestedReturnLabel);
+        returnAction->setAccessibleName(returnLabels.full);
         returnAction->setAccessibleDescription(requestedReturnNote);
-        returnAction->setVisible(!requestedReturnLabel.isEmpty());
-        stay->setVisible(!requestedReturnLabel.isEmpty());
         changed = true;
     }
     if (imageLabel != requestedImageLabel) {
@@ -986,64 +982,63 @@ void PageScrubber::setBarVisible(bool visible)
     arrange();
 }
 
+void PageScrubber::setActionsAttached(bool attached)
+{
+    if (actionsAttached == attached)
+        return;
+    actionsAttached = attached;
+    const int inset = attached ? int(scrubber::gap) : int(scrubber::actionTop);
+    const int bottomInset = attached ? inset : 0;
+    const int border = metrics::control::border;
+    for (auto *button : { stay, dismissImage })
+        button->setContentsMargins(0, inset + border, 0, bottomInset + border);
+    arrange();
+}
+
+int PageScrubber::attachedActionsHeight() const
+{
+    return hasActions() ? int(scrubber::actionHeight) + 2 * int(scrubber::gap) : 0;
+}
+
 void PageScrubber::arrange()
 {
     const int edge = metrics::control::border;
-    const bool hasLinks = !linksAction->isHidden(), hasReturn = !returnAction->isHidden();
-    const int idealLinks = hasLinks ? linksAction->sizeHint().width() + 2 * edge : 0;
-    const int idealReturn = hasReturn ? returnAction->sizeHint().width() + edge : 0;
+    const bool hasLinks = !linksLabels.full.isEmpty(), hasReturn = !returnLabels.full.isEmpty();
+    const auto actionWidth = [](const QString &label, int border) {
+        return label.isEmpty() ? 0 : CaptionButton::compactActionWidth(label) + border;
+    };
+    const int fullLinks = actionWidth(linksLabels.full, 2 * edge);
+    const int fullReturn = actionWidth(returnLabels.full, edge);
     const int closeWidth = hasReturn ? int(scrubber::closeWidth) : 0;
     const int gap = hasLinks && hasReturn ? int(scrubber::gap) : 0;
     const int idealImage = imageLabel.isEmpty()
             ? 0
             : imageAction->sizeHint().width() + edge + int(scrubber::closeWidth);
     const int imageGap = hasLinks || hasReturn ? int(scrubber::gap) : 0;
-    const int available = qMax(0, width() - 2 * int(scrubber::gap));
+    const int inset = actionsAttached ? int(metrics::chrome::inset) : int(scrubber::gap);
+    const int available = qMax(0, width() - 2 * inset);
     const bool hasImage = idealImage
             && (!(hasLinks || hasReturn)
-                || idealImage + imageGap + idealLinks + gap + idealReturn + closeWidth
-                        <= available);
-    imageAction->setVisible(hasImage);
-    dismissImage->setVisible(hasImage);
+                || idealImage + imageGap + fullLinks + gap + fullReturn + closeWidth <= available);
     const int imageWidth = hasImage ? qMin(idealImage, available) : 0;
     const int imageSpace = hasImage ? imageWidth + imageGap : 0;
     const int button = metrics::chrome::cellWidth;
     const bool mapVisible = barVisible && overviewExpanded && zoomAvailable();
     const QRect bar = barBounds();
-    const QRect center = previewBounds();
-    const QSize side(qMax(1, qRound(center.width() * .92)), qMax(1, qRound(center.height() * .92)));
-    const int y = center.center().y() - side.height() / 2;
-    preceding->setGeometry(center.left() - int(scrubber::gap) - side.width(), y, side.width(),
-                           side.height());
-    following->setGeometry(center.right() + 1 + int(scrubber::gap), y, side.width(), side.height());
-    preceding->setVisible(selecting() && candidate > 0);
-    following->setVisible(selecting() && candidate < totalPages - 1);
-    barRule->setVisible(mapVisible);
-    previous->setVisible(barVisible);
-    next->setVisible(barVisible);
-    position->setVisible(barVisible && !chapterBar);
-    indicator->setVisible(barVisible && chapterBar);
-    overviewRule->setVisible(barVisible && zoomAvailable());
-    overviewToggle->setVisible(barVisible && zoomAvailable());
     buttonIcon(overviewToggle, overviewExpanded ? ControlIcon::Down : ControlIcon::Up);
     overviewToggle->setAccessibleName(
             strings::get(overviewExpanded ? "reader.collapse_book_map" : "reader.expand_book_map"));
-    zoomOut->setVisible(mapVisible);
-    zoomIn->setVisible(mapVisible);
-    rangeLabel->setVisible(barVisible);
-    overview->setVisible(mapVisible);
     overview->setEnabled(zoomLevel > 0);
-    overviewLabel->setVisible(mapVisible);
-    rangeStart->setVisible(barVisible && !chapterBar);
-    rangeEnd->setVisible(barVisible && !chapterBar);
-    overviewStart->setVisible(mapVisible);
-    overviewEnd->setVisible(mapVisible);
     barRule->setGeometry(0, bar.top(), width(), metrics::control::border);
     previous->setGeometry(0, bar.top(), button, bar.height());
     next->setGeometry(qMax(0, width() - button), bar.top(), button, bar.height());
     zoomOut->setGeometry(0, bar.top() - int(scrubber::overviewHeight), button,
                          scrubber::overviewHeight);
     zoomIn->setGeometry(qMax(0, width() - button), zoomOut->y(), button, scrubber::overviewHeight);
+    previous->setVisible(barVisible);
+    next->setVisible(barVisible);
+    zoomOut->setVisible(mapVisible);
+    zoomIn->setVisible(mapVisible);
     const int x = previous->geometry().right() + 1 + int(scrubber::gap);
     const int trackWidth = qMax(1, next->x() - int(scrubber::gap) - x);
     position->setGeometry(x, bar.top() + int(scrubber::verticalPadding), trackWidth,
@@ -1058,27 +1053,63 @@ void PageScrubber::arrange()
     overviewLabel->setGeometry(
             x, overview->geometry().bottom() + 1 - int(scrubber::overviewBottomPadding), trackWidth,
             scrubber::rangeLabelHeight);
-    const int inset = metrics::control::sliderInset;
-    const int endpointWidth = qMax(1, (trackWidth - 2 * inset) / 4);
+    const int sliderInset = metrics::control::sliderInset;
+    const int endpointWidth = qMax(1, (trackWidth - 2 * sliderInset) / 4);
     for (auto *label : { rangeStart, overviewStart }) {
-        label->setGeometry(x + inset, label == rangeStart ? rangeLabel->y() : overviewLabel->y(),
+        label->setGeometry(x + sliderInset,
+                           label == rangeStart ? rangeLabel->y() : overviewLabel->y(),
                            endpointWidth, scrubber::rangeLabelHeight);
     }
     for (auto *label : { rangeEnd, overviewEnd }) {
-        label->setGeometry(x + trackWidth - inset - endpointWidth,
+        label->setGeometry(x + trackWidth - sliderInset - endpointWidth,
                            label == rangeEnd ? rangeLabel->y() : overviewLabel->y(), endpointWidth,
                            scrubber::rangeLabelHeight);
     }
-    const int rowHeight = actionsHeight();
-    actions->setVisible(rowHeight > 0);
+    barRule->setVisible(mapVisible);
+    position->setVisible(barVisible && !chapterBar);
+    indicator->setVisible(barVisible && chapterBar);
+    rangeLabel->setVisible(barVisible);
+    overview->setVisible(mapVisible);
+    overviewLabel->setVisible(mapVisible);
+    rangeStart->setVisible(barVisible && !chapterBar);
+    rangeEnd->setVisible(barVisible && !chapterBar);
+    overviewStart->setVisible(mapVisible);
+    overviewEnd->setVisible(mapVisible);
+    const int top = actionsAttached ? int(scrubber::gap) : int(scrubber::actionTop);
+    const int bottomGap = actionsAttached ? int(scrubber::gap) : 0;
+    const int body = scrubber::actionHeight;
+    const int rowHeight = hasImage || hasLinks || hasReturn ? top + body + bottomGap : 0;
     const int room = qMax(0, available - imageSpace - closeWidth - gap);
+    const auto linksWidthFor = [room](int links, int returning) {
+        const int total = links + returning;
+        return total ? qMin(links, room * links / total) : 0;
+    };
+    const int fullLinksBudget = linksWidthFor(fullLinks, fullReturn);
+    const int fullReturnBudget = room - fullLinksBudget;
+    const int widthAllowance = metrics::control::padding;
+    const bool compactLinks =
+            !linksLabels.compact.isEmpty() && fullLinksBudget + widthAllowance < fullLinks;
+    const auto &linksText = compactLinks ? linksLabels.compact : linksLabels.full;
+    const auto &returnText =
+            !returnLabels.compact.isEmpty() && fullReturnBudget + widthAllowance < fullReturn
+            ? returnLabels.compact
+            : returnLabels.full;
+    linksAction->setText(linksText);
+    returnAction->setText(returnText);
+    const int idealLinks = actionWidth(linksText, 2 * edge);
+    const int idealReturn = actionWidth(returnText, edge);
     const int labels = idealLinks + idealReturn;
-    const int linksWidth = labels ? qMin(idealLinks, room * idealLinks / labels) : 0;
-    const int returnWidth = labels ? qMin(idealReturn, room - linksWidth) : 0;
+    // Add padding only after the labels have room.
+    const int maxReturnPadding = (hasLinks || hasImage ? 1 : 2) * int(scrubber::padding);
+    const int returnPadding = hasReturn ? qBound(0, room - labels, maxReturnPadding) : 0;
+    const int linksPadding =
+            compactLinks ? qBound(0, room - labels - returnPadding, int(scrubber::padding)) : 0;
+    const int linksWidth = linksWidthFor(idealLinks, idealReturn) + linksPadding;
+    const int returnWidth = labels ? qMin(idealReturn + returnPadding, room - linksWidth) : 0;
     const int groupWidth = imageSpace + linksWidth + gap + returnWidth + closeWidth;
-    const int groupTop = panelBounds().top() - rowHeight - int(scrubber::gap);
+    const int groupTop =
+            panelBounds().top() - rowHeight - (actionsAttached ? 0 : int(scrubber::gap));
     actions->setGeometry((width() - groupWidth) / 2, groupTop, groupWidth, rowHeight);
-    const int top = scrubber::actionTop, body = scrubber::actionHeight;
     const int imageClose = hasImage ? qMin(imageWidth, int(scrubber::closeWidth)) : 0;
     const int imageButton = imageWidth - imageClose;
     imageAction->setGeometry(edge, top + edge, qMax(0, imageButton - edge), body - 2 * edge);
@@ -1104,6 +1135,20 @@ void PageScrubber::arrange()
     returnRule->setGeometry(returnLeft, top, returnWidth + closeWidth, body);
     linksRule->setVisible(hasLinks);
     returnRule->setVisible(hasReturn);
+    imageAction->setVisible(hasImage);
+    dismissImage->setVisible(hasImage);
+    linksAction->setVisible(hasLinks);
+    returnAction->setVisible(hasReturn);
+    stay->setVisible(hasReturn);
+    actions->setVisible(rowHeight > 0);
+    const QRect center = previewBounds();
+    const QSize side(qMax(1, qRound(center.width() * .92)), qMax(1, qRound(center.height() * .92)));
+    const int y = center.center().y() - side.height() / 2;
+    preceding->setGeometry(center.left() - int(scrubber::gap) - side.width(), y, side.width(),
+                           side.height());
+    following->setGeometry(center.right() + 1 + int(scrubber::gap), y, side.width(), side.height());
+    preceding->setVisible(selecting() && candidate > 0);
+    following->setVisible(selecting() && candidate < totalPages - 1);
     barRule->setSoftEdges(true);
     updateCaption();
     updateMask();
@@ -1189,6 +1234,8 @@ void PageScrubber::updateCaption()
             int(scrubber::captionHeight - metrics::chrome::heavyRule - metrics::control::border));
     overviewRule->setGeometry(
             overviewToggle->geometry().adjusted(-int(metrics::control::border), 0, 0, 0));
+    overviewToggle->setVisible(toggleWidth > 0);
+    overviewRule->setVisible(toggleWidth > 0);
     const int room = qMax(1, width() - 2 * (int(scrubber::padding) + toggleWidth));
     const auto text = elideInterfaceText(label, chapterLabel->font(), room);
     // Keep the caption's backing-store damage around the text.
@@ -1314,8 +1361,7 @@ bool PageScrubber::event(QEvent *event)
     // The action buttons have manual geometry. A new typeface can change
     // their preferred widths even when the scrubber itself hasn't resized.
     if (event->type() == QEvent::FontChange
-        && !(requestedLinksLabel.isEmpty() && requestedReturnLabel.isEmpty()
-             && imageLabel.isEmpty()))
+        && !(linksLabels.full.isEmpty() && returnLabels.full.isEmpty() && imageLabel.isEmpty()))
         arrange();
     return pointerEvent(event) || QWidget::event(event);
 }

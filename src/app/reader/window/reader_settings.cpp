@@ -12,7 +12,7 @@
 #include "support/strings.h"
 #include "ui/style/fonts.h"
 #include "ui/style/private_text.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
 #include "reading/appearance_settings.h"
 #include "reading/reading_density.h"
 #include "reading/page_navigation.h"
@@ -93,23 +93,34 @@ kobalt::headerfooter::Values Reader::chromeValues(ChromeFields fields)
     values.chapterPages = session->chapterPages();
     values.page = session->page() + 1;
     values.pages = session->pages();
-    // An engine with the text of only a part of the book shows rough page
-    // numbers from its page estimate. The chapter is the spine item. Before
-    // the estimate has a total, each page field shows its percent form.
+    // Until the whole layout is ready, a spine item gives the chapter count
+    // if the contents show that the two cover the same range.
     const auto &state = session->state();
+    const auto &chapter = session->chapterPageCount();
+    const bool chapterPending = chapter.paging == ChapterProgress::Paging::Pending
+            && renderingMode::countsInBackground();
+    values.chapterPagesPending = chapterPending && !state.value("whole_book_failed").toBool();
     if (state.contains("book_fraction") && state.value("rough_pages").toInt() > 0
         && state.value("rough_item_pages").toInt() > 0) {
         values.page = state.value("rough_page").toInt();
         values.pages = state.value("rough_pages").toInt();
-        values.chapterPage = state.value("rough_item_page").toInt();
-        values.chapterPages = state.value("rough_item_pages").toInt();
         values.pagesEstimated = state.value("rough_pages_estimated").toBool();
-        values.chapterPagesEstimated = state.value("rough_item_pages_estimated").toBool();
+        if (chapter.paging == ChapterProgress::Paging::Exact) {
+            values.chapter = chapter.title;
+            values.chapterPage = chapter.page;
+            values.chapterPages = chapter.pages;
+        } else if (chapterPending) {
+            values.chapterPage = values.chapterPages = 0;
+        } else {
+            values.chapterPage = state.value("rough_item_page").toInt();
+            values.chapterPages = state.value("rough_item_pages").toInt();
+            values.chapterPagesEstimated = state.value("rough_item_pages_estimated").toBool();
+        }
     } else if (state.contains("book_fraction")) {
         values.page = values.pages = values.chapterPage = values.chapterPages = 0;
         values.percentTenths = int(session->progressFraction() * 1000);
         const int itemPages = session->state().value("rough_item_pages").toInt();
-        if (itemPages > 0)
+        if (itemPages > 0 && !chapterPending)
             values.chapterPercentTenths =
                     int(1000LL * qBound(1, state.value("rough_item_page").toInt(), itemPages)
                         / itemPages);
@@ -117,6 +128,7 @@ kobalt::headerfooter::Values Reader::chromeValues(ChromeFields fields)
     if (values.pages > 0) {
         values.page = session->mainPage() + 1;
         values.pages = session->mainPages();
+        values.pagesEstimated = session->mainPagesEstimated();
         if (values.page <= 0 || values.page > values.pages)
             values.matterPage =
                     session->displayPageLabel(session->bookPage(), secondaryNumberStyle());
@@ -237,7 +249,7 @@ void Reader::syncStatusTimer()
     if (!statusTimer) {
         statusTimer = new QTimer(this);
         statusTimer->setInterval(5000);
-        statusTimer->setObjectName("rrBookStatusTimer");
+        statusTimer->setObjectName("bookStatusTimer");
         connect(statusTimer, &QTimer::timeout, this, [this, needed] {
             if (!needed()) {
                 statusTimer->stop();
@@ -361,7 +373,7 @@ void Reader::syncChromeControls()
         if (view == fieldChooser) {
             fieldChooser->debug = features::debugMode(preferences);
             const int slot = fieldChooser->slot();
-            fieldChooser->open(slot, current.slotFields[slot], values, current.uppercase[slot],
+            fieldChooser->open(slot, current.slotFields[slot], values, current.slotOptions(slot),
                                footerSlot(slot) ? page->footerTextPixels()
                                                 : page->headerTextPixels());
         }
@@ -440,7 +452,7 @@ void Reader::openFieldChooser(int slot)
     auto *chooser = ensureFieldChooser();
     chooser->debug = features::debugMode(preferences);
     chooser->open(slot, current.slotFields[slot], chromeValues(ChromeFields::Chooser),
-                  current.uppercase[slot],
+                  current.slotOptions(slot),
                   slot < 3 ? page->headerTextPixels() : page->footerTextPixels());
     headerFooterView->hide();
     chooser->show();
@@ -594,6 +606,8 @@ void Reader::openSettings()
     if (services.automaticBookOpening)
         automaticOpeningOption.set(services.automaticBookOpening());
     screenRefreshMode = kobalt::screenRefresh(preferences.value("screen_refresh").toString());
+    refreshStrength =
+            pageTurnRefreshStrength(preferences.value(pageTurnRefreshStrengthKey).toString());
     for (int index = 0; index < settingsPages->count(); ++index) {
         const auto section = SettingsPage(index);
         if (panel->pageIsBuilt(section))
@@ -667,7 +681,8 @@ void Reader::showSettingsPage(SettingsPage section)
         break;
     case SettingsPage::Kosync:
         kosyncPage->setAccount(kosyncClient->server(), kosyncClient->username(),
-                               kosyncClient->signedIn(), kosyncClient->automatic());
+                               kosyncClient->signedIn(), kosyncClient->automatic(),
+                               kosyncClient->serverSystemLabel());
         kosyncPage->setLastSync(kosyncClient->lastSync());
         kosyncPage->setFilenameMatching(kosyncClient->filenameMatching());
         kosyncPage->setSendMetadata(kosyncClient->sendMetadata());
@@ -859,7 +874,8 @@ void Reader::renderStylingSamples(int requested)
             request.marginGuides = true;
             request.cropRatio = ratio;
         }
-        request.thumbnail = panel->stylingPageSize(request.page, vertical);
+        if (entry.feature != Feature::Tracking)
+            request.thumbnail = panel->stylingPageSize(request.page, vertical);
         if (vertical) {
             request.readingArea = styleSampleReadingArea();
             request.detail = panel->stylingEdgeSize(request.page);
@@ -1057,6 +1073,7 @@ void Reader::applySettings()
     next["dictionary_font_size"] = settingsDictionaryFontSize;
     next["header_footer_added_weight"] = settingsStripWeight;
     next["ui_palette"] = customTheme.palette;
+    next["ui_icon_color"] = ui::iconColorId(customTheme.iconColor);
     next["ui_icon_style"] = ui::iconStyleId(customTheme.icons);
     next.remove("ui_colorful_icons");
     next["ui_theme"] = static_cast<SettingsPanel *>(general)->selectedTheme;
@@ -1112,7 +1129,10 @@ void Reader::applySettings()
         kobalt::plugins::storeSwitches(next, section->draft());
     next.remove(pageNavigation::barVisibleKey);
     next["minimal_annotation_mode"] = minimalAnnotationOption.checked();
-    next["screen_refresh"] = kobalt::screenRefreshValue(screenRefreshMode);
+    if (services.canScheduleScreenRefresh())
+        next["screen_refresh"] = kobalt::screenRefreshValue(screenRefreshMode);
+    if (services.canUseStrongPageTurnRefresh())
+        next[pageTurnRefreshStrengthKey] = pageTurnRefreshStrengthValue(refreshStrength);
     if (restoringPresets)
         textpresets::store(next, textpresets::restoreExamples(textpresets::load(next)));
     if (restoringDefaults) {
@@ -1216,6 +1236,8 @@ void Reader::finishSettingsWrite(const QJsonObject &next, bool saved)
     // that was unavailable when Settings opened can still need applying.
     if (!ui::interfaceFontsMatch(themeDraft.mainFace, settingsMonoFace, settingsStripFace,
                                  settingsStripWeight)
+        || ui::tabIconColor(this)
+                != displayIconColor(themeDraft.iconColor, hasColorDisplay(), services.brand)
         || property("kobalt_icon_style").toInt() != int(themeDraft.icons)
         || property("kobalt_palette").toString() != themeDraft.palette)
         applyInterfaceFonts();
@@ -1751,6 +1773,8 @@ void Reader::markThemeCustom()
 
 void Reader::applyThemeFonts()
 {
+    setProperty("kobalt_icon_color",
+                int(displayIconColor(themeDraft.iconColor, hasColorDisplay(), services.brand)));
     setProperty("kobalt_icon_style", int(themeDraft.icons));
     ui::setInterfaceFontFamily(themeDraft.mainFace);
     ui::setInterfaceMonoFontFamily(settingsMonoFace);
@@ -1774,13 +1798,11 @@ void Reader::applyInterfaceFonts()
     // Apply the palette before the fonts. A new palette replaces the colors
     // that style sheets gave each widget. A new interface font then changes
     // the reader's sheet, and its one repolish gives those colors back.
-    setProperty("kobalt_icon_style", int(themeDraft.icons));
     const auto previousPalette = property("kobalt_palette").toString();
     if (themeReady)
         applyTheme(darkTheme);
     applyThemeFonts();
-    if (previousUi == ui::interfaceFont().family()
-        && previousMono == ui::chromeFont().family()) {
+    if (previousUi == ui::interfaceFont().family() && previousMono == ui::chromeFont().family()) {
         if (previousStrip != ui::headerFooterFont().family()
             || previousStripWeight != ui::headerFooterAddedWeight()) {
             readerStyle(page, page->property("reader_style").toString());

@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/api/reader_update.h"
 #include "app/reader_interface.h"
 #include "platform/api/keyboard_controller.h"
 #include <QStackedWidget>
@@ -13,6 +14,10 @@ class LibraryView;
 class Store;
 } // namespace kobalt::library
 
+namespace kobalt::storage {
+class RecordWriter;
+}
+
 namespace kobalt::standalone {
 class WidgetCanvas;
 
@@ -25,7 +30,8 @@ public:
     // `textScale` reports the platform's text size setting, where 1 is
     // standard. The library takes it when it is built and whenever it is shown.
     StartScreen(PresentationFactory presentation, library::Store &store,
-                std::function<qreal()> textScale = {}, QWidget *parent = nullptr);
+                std::function<qreal()> textScale = {}, QWidget *parent = nullptr,
+                QString fixedBookFolder = {});
     ~StartScreen() override;
     void showOpening(const QString &bookKey = {}, bool showCover = true);
     void releaseOpening();
@@ -41,6 +47,11 @@ public:
     // built. The rebuilt library starts on its first page, outside search.
     void applyTextSize();
     void setKeyboardFactory(KeyboardFactory factory);
+    void setUpdates(CheckForUpdate check, UpdateChannelPreference preference);
+    // Keeps the update choices in the library profile's reader settings and
+    // saves them off the GUI thread. An empty check hides the update controls.
+    void setUpdates(CheckForUpdate check);
+    void setLibraryExitAction(std::function<void()> action);
     // Follows the reader's dark mode setting.
     void applyLibraryTheme(const QJsonObject &preferences, const FontSources &sources);
     void setDark(bool dark, const QString &palette = {});
@@ -89,7 +100,12 @@ private:
     WidgetCanvas *canvas = nullptr, *openingSurface = nullptr;
     library::LibraryView *view = nullptr;
     std::function<qreal()> textScale;
+    const QString fixedBookFolder;
     KeyboardFactory keyboard;
+    std::function<void()> libraryExitAction;
+    CheckForUpdate updateCheck;
+    UpdateChannelPreference updatePreference;
+    std::unique_ptr<storage::RecordWriter> preferenceWrites;
     std::function<QStringList()> resourceFolderLabels;
     std::function<void(int, bool)> chooseResourceFolder;
     // The text scale the library was built with.
@@ -107,5 +123,6 @@ private:
 
     void buildLibrary();
     void fitLibrary();
+    void fitOpening();
 };
 } // namespace kobalt::standalone

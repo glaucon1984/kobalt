@@ -6,6 +6,7 @@
 #include "header_footer.h"
 #include "sleep_screen.h"
 #include "rendering_mode.h"
+#include "render/screen_refresh.h"
 #include "session_timeout.h"
 #include "text_presets.h"
 #include <QStringList>
@@ -18,6 +19,7 @@ QJsonObject normalizationSettings(const QJsonObject &settings)
     result["normalize_page_margins"] = settings.value("normalize_page_margins").toBool(legacy);
     result["reduce_chapter_spacing"] = settings.value("reduce_chapter_spacing").toBool(legacy);
     result["normalize_text_colors"] = settings.value("normalize_text_colors").toBool(false);
+    result["normalize_light_weights"] = settings.value("normalize_light_weights").toBool(false);
     return result;
 }
 
@@ -230,12 +232,13 @@ QJsonObject cleanPreferences(QJsonObject preferences)
         preferences.remove(sessionTimeout::preferenceKey);
     choice("header_footer", { "default", "alternative_a", "alternative_b", "phone", "custom" });
     choice("ui_palette", { "grayscale", "blue", "sage", "sepia" });
-    choice("default_menu_view", { "none", "seek", "stats" });
+    choice("default_menu_view", { "none", "seek", "stats", "minimal" });
     choice("navigation_bar_buttons", { "chapters", "pages" });
     choice("chapter_groups", { "current", "all", "off" });
     choice("page_navigation", { "taps_and_swipes", "taps_only", "swipes_only", "buttons_only" });
     choice("tap_zones", { "left_right", "reversed", "top_bottom", "one_handed" });
     choice("screen_refresh", { "smart", "1", "chapter", "6", "10", "20", "manual" });
+    choice(pageTurnRefreshStrengthKey, { "standard", "strong" });
     for (const auto *key :
          { "default_font_face", "ui_font_face", "ui_mono_font_face", "header_footer_font_face",
            "dictionary_font_face", "serif_font_face", "sans_font_face", "monospace_font_face" })

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Offline release checks. Never modify the application's Git state.
+# Local release checks. Never modify the application's Git state.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -189,11 +189,11 @@ CONTAINER_ENGINE="$scratch/container-engine" KOBALT_ANDROID_IMAGE=fixture-sdk KO
 exported="$scratch/export/application"
 mkdir -p "$exported/platforms/android" "$exported/platforms/kobo" "$exported/assets" "$exported/dependencies"
 cp dependencies/cache.cmake "$exported/dependencies/"
-cp platforms/source-info.cmake platforms/release-version.cmake platforms/sdk-image.sh platforms/build-container.sh platforms/load-lock.cmake "$exported/platforms/"
+cp platforms/source-info.cmake platforms/release-version.cmake platforms/sdk-image.sh platforms/build-container.sh platforms/load-lock.cmake platforms/validation-record.cmake "$exported/platforms/"
 cp platforms/android/build.sh "$exported/platforms/android/"
 cp platforms/kobo/build.sh "$exported/platforms/kobo/"
 printf '{"version":"v1.0-beta.1"}\n' > "$exported/assets/manifest.json"
-printf '{"commit":"ffffffffffffffffffffffffffffffffffffffff","version":"v9.8.7-beta.6"}\n' > "$exported/source-info.json"
+printf '{"commit":"ffffffffffffffffffffffffffffffffffffffff","version":"v9.8.7-beta.6","buildNumber":42001}\n' > "$exported/source-info.json"
 [[ $(env -u KOBALT_RELEASE_VERSION cmake -P "$exported/platforms/source-info.cmake") == 'fffffff OFF v9.8.7-beta.6' ]]
 [[ $(KOBALT_RELEASE_VERSION=v9.8.8 cmake -P "$exported/platforms/source-info.cmake") == 'fffffff OFF v9.8.8' ]]
 env -u KOBALT_RELEASE_VERSION CONTAINER_ENGINE="$scratch/container-engine" \
@@ -287,8 +287,20 @@ CMAKE
     check_stamp 0
     echo changed > source
     check_stamp 1
+    [[ $(cmake -DPRINT_BUILD_NUMBER=ON -P platforms/source-info.cmake) == 1 ]]
+    git tag v1.0-beta.1
+    git tag unrelated
+    [[ $(cmake -DPRINT_BUILD_NUMBER=ON -P platforms/source-info.cmake) == 1 ]]
     git -c core.hooksPath=/dev/null commit -qam changed
     check_stamp 0
+    [[ $(cmake -DPRINT_BUILD_NUMBER=ON -P platforms/source-info.cmake) == 2 ]]
+    git tag -a v1.0-beta.2 -m release
+    [[ $(cmake -DPRINT_BUILD_NUMBER=ON -P platforms/source-info.cmake) == 2 ]]
+    git checkout -qb side HEAD~1
+    git -c core.hooksPath=/dev/null commit --allow-empty -qm side
+    git checkout -q -
+    git -c core.hooksPath=/dev/null merge -q --no-ff side -m merge
+    [[ $(cmake -DPRINT_BUILD_NUMBER=ON -P platforms/source-info.cmake) == 3 ]]
 )
 # Release filenames stay fixed while the tag selects the release and version.
 mkdir -p "$scratch/bin" "$scratch/draft/build/release"
@@ -304,11 +316,11 @@ done
 for version in v1.0-beta.4 v1.2.3; do
     (
         cd "$scratch/draft"
-        PATH="$scratch/bin:$PATH" KOBALT_TEST_GH_LOG="$scratch/gh.log" \
+        KOBALT_BUILD_NUMBER=40000 PATH="$scratch/bin:$PATH" KOBALT_TEST_GH_LOG="$scratch/gh.log" \
             KOBALT_RELEASE_VERSION="$version" GITHUB_REF="refs/tags/$version" \
             bash "$root/platforms/ci/draft-release.sh"
     )
-    grep -F "release upload $version build/release/Kobalt-android-arm64.apk build/release/Kobalt-qt5.zip build/release/Kobalt-qt6.zip build/release/Kobalt-sources.tar.gz" "$scratch/gh.log" > /dev/null
+    grep -F "release upload $version build/release/Kobalt-android-arm64.apk#Build 40000 build/release/Kobalt-qt5.zip#Build 40000 build/release/Kobalt-qt6.zip#Build 40000 build/release/Kobalt-sources.tar.gz" "$scratch/gh.log" > /dev/null
 done
 echo 'PASS: release helper syntax, versions, source pins and missing signing key'
 # Changes to bundled native libraries require a fresh notice audit.
@@ -328,6 +340,7 @@ mkdir "$scratch/assets-project"
 cat > "$scratch/assets-project/CMakeLists.txt" <<'CMAKE'
 cmake_minimum_required(VERSION 3.22)
 project(ReleaseAssets NONE)
+include("$ENV{KOBALT_TEST_ROOT}/dependencies/cache.cmake")
 add_subdirectory("$ENV{KOBALT_TEST_ROOT}/assets" assets)
 file(READ "${KOBALT_ASSETS}/manifest.json" manifest)
 string(JSON actual GET "${manifest}" version)
@@ -343,9 +356,13 @@ if tar --version 2>/dev/null | head -n 1 | grep -q 'GNU tar'; then
         else member=imageformats/libkobalt.so; installer=Kobo.tgz; fi
         mkdir -p "$scratch/package/$(dirname "$member")" "$scratch/zip/.kobo"
         printf 'fixture\n' > "$scratch/package/$member"
+        current="$scratch/zip/.adds/kobalt/releases/current"
+        mkdir -p "$current/package/libraries"
+        printf '%s\n' '{}' > "$current/manifest.json"
+        cp "$scratch/package/$member" "$current/package/libraries/kobalt.so"
         for owner in 0 501; do
             tar --format=gnu --owner="$owner" --group="$owner" --mode=0755 -czf "$scratch/zip/.kobo/$installer" -C "$scratch/package" "$member"
-            (cd "$scratch/zip" && cmake -E tar cf "$scratch/package-$target.zip" --format=zip .kobo)
+            (cd "$scratch/zip" && cmake -E tar cf "$scratch/package-$target.zip" --format=zip .kobo .adds)
             if bash platforms/kobo/check-package.sh "$scratch/package-$target.zip" "$target" > "$scratch/package.log" 2>&1; then
                 [[ $owner == 0 ]] || { echo 'Accepted a non-root package' >&2; exit 1; }
             else

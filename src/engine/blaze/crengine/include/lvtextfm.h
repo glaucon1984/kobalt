@@ -120,6 +120,8 @@ enum ltext_extra_t {
 #define LTEXT_COLOR_IS_RESERVED(c)   ( (bool)( (c & 0xFFFFFFFE) == 0xFFFFFFFE ) )
 #define LTEXT_COLOR_RESERVED_REPLACE 0xFFFFFFEF
 
+struct InlineBoxBreak { int end; int flags; };
+
 /** \brief Source text line
 */
 typedef struct
@@ -156,6 +158,7 @@ typedef struct
             lInt16         width;    /**< \brief width of image or inline-block-box */
             lInt16         height;   /**< \brief height of image or inline-block box */
             lInt16         baseline; /**< \brief baseline of inline-block box */
+            LVArray<InlineBoxBreak> * lines; // Blaze: pagination of multi-page inline boxes
         } o;
     };
 } src_text_fragment_t;
@@ -370,6 +373,10 @@ formatted_text_fragment_t * lvtextAllocFormatter( lUInt16 width );
     \param pbuffer is pointer to formatted text buffer
 */
 void lvtextFreeFormatter( formatted_text_fragment_t * pbuffer );
+
+/// Blaze: true while a text formatter holds the shared static buffers. No formatter
+/// holds them between layouts, also after a layout that was stopped.
+bool koblazeTextBuffersInUse();
 
 /** Add source text line
 

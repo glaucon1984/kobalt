@@ -1,7 +1,7 @@
 #include "activity_view.h"
 #include "stats_cell.h"
 #include "app/reader/settings/settings_panel.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
 #include "support/percentage_text.h"
 #include "ui/controls/buttons.h"
 #include "ui/controls/icons.h"
@@ -154,13 +154,32 @@ int level(qint64 milliseconds)
                                       : 4;
 }
 
-QColor levelColor(const QWidget *widget, int value, bool strong = false)
+QColor levelColor(const QColor &paper, const QColor &ink, int value, bool strong)
 {
-    const auto paper = widget->palette().color(QPalette::Window);
-    const auto ink = ui::labelInk(widget);
     static const qreal soft[] = { 0, .12, .32, .62, 1 }, dark[] = { 0, .35, .55, .78, 1 };
     const int index = qBound(0, value, 4);
     return mix(paper, ink, strong ? dark[index] : soft[index]);
+}
+
+QColor levelColor(const QWidget *widget, int value, bool strong = false)
+{
+    return levelColor(widget->palette().color(QPalette::Window), ui::labelInk(widget), value,
+                      strong);
+}
+
+QColor calendarColor(const QWidget *widget, int shade, bool colorDisplay, bool strong = false)
+{
+    const auto paper = widget->palette().color(QPalette::Window);
+    if (!shade)
+        return paper;
+    if (colorDisplay) {
+        // Use the same shades in both grids and the legend. At level three
+        // the month switches to paper-colored text, so keep the fill close to ink.
+        static constexpr qreal stops[] = { 0, .12, .32, .75, 1 };
+        return mix(paper, ui::labelInk(widget), stops[shade]);
+    }
+    const auto &gray = ui::themeColors(ui::darkTheme(widget));
+    return levelColor(gray.paper, gray.ink, shade, strong);
 }
 
 void drawCaption(QPainter &painter, const QRect &area, const QString &text, Qt::Alignment flags,
@@ -291,7 +310,7 @@ void paintCellRules(QPainter &painter, const QWidget *view, const QVector<StatsC
 class WeekBars final : public QWidget
 {
 public:
-    explicit WeekBars(QWidget *parent) : QWidget(parent) { setObjectName("rrActivityWeek"); }
+    explicit WeekBars(QWidget *parent) : QWidget(parent) { setObjectName("activityWeek"); }
 
     void setWeek(const QVector<qint64> &values, int todayIndex)
     {
@@ -418,18 +437,18 @@ class ActivityOverview final : public ActivityPage
 public:
     explicit ActivityOverview(QWidget *parent) : ActivityPage(parent)
     {
-        setObjectName("rrActivityOverview");
-        todayCell = new StatsCell(this, "rrActivityToday", strings::get("activity.today"));
-        streakCell = new StatsCell(this, "rrActivityStreak", strings::get("activity.streak"));
-        weekBand = band(this, "rrActivityWeekBand");
+        setObjectName("activityOverview");
+        todayCell = new StatsCell(this, "activityToday", strings::get("activity.today"));
+        streakCell = new StatsCell(this, "activityStreak", strings::get("activity.streak"));
+        weekBand = band(this, "activityWeekBand");
         week = new WeekBars(this);
-        totalBand = band(this, "rrActivityTotalBand");
+        totalBand = band(this, "activityTotalBand");
         const char *const names[] = { "Reading", "Finished", "Sessions", "Days", "Words", "Books" };
         const char *const titles[] = { "activity.reading",     "activity.finished",
                                        "activity.sessions",    "activity.days_read",
                                        "activity.saved_words", "activity.books" };
         for (int index = 0; index < 6; ++index)
-            totals.append(new StatsCell(this, QString("rrActivity") + names[index],
+            totals.append(new StatsCell(this, QString("activity") + names[index],
                                         strings::get(titles[index])));
     }
 
@@ -585,7 +604,10 @@ namespace {
 class MonthGrid final : public QWidget
 {
 public:
-    explicit MonthGrid(QWidget *parent) : QWidget(parent) { setObjectName("rrActivityMonth"); }
+    MonthGrid(QWidget *parent, bool colorDisplay) : QWidget(parent), colorDisplay(colorDisplay)
+    {
+        setObjectName("activityMonth");
+    }
 
     void setMonth(const QDate &first, const QMap<QDate, qint64> &values, const QDate &now,
                   const QDate &since)
@@ -601,9 +623,11 @@ public:
         update();
     }
 
-    int headerHeight() const
+    int minimumHeight() const
     {
-        return ui::interfaceLineHeight(ui::captionFont()) + 2 * sizes::dayPadding;
+        const int dateHeight = ui::interfaceLineHeight(ui::captionFont());
+        const int timeHeight = ui::interfaceLineHeight(ui::interfaceFont(chapters::unitText));
+        return headerHeight() + 6 * durationRowHeight(qMax(dateHeight, timeHeight));
     }
 
 protected:
@@ -621,7 +645,27 @@ protected:
                         english().dayName(column + 1, QLocale::ShortFormat), Qt::AlignCenter, ink);
         const QDate first = activity::weekStart(month);
         const int rowHeight = (height() - head) / 6;
+        const QFont numeral(ui::captionFont());
         const QFont value(ui::interfaceFont(chapters::unitText));
+        const int dateHeight = ui::interfaceLineHeight(numeral);
+        const int timeHeight = ui::interfaceLineHeight(value);
+        const bool showDuration = rowHeight >= durationRowHeight(qMax(dateHeight, timeHeight));
+        const bool fullLines = rowHeight >= durationRowHeight(dateHeight + timeHeight);
+        const int dateInk = ui::interfaceInkBounds(QStringLiteral("0123456789"), numeral).height();
+        const int timeInk =
+                ui::interfaceInkBounds(QStringLiteral("0123456789 h min"), value).height();
+        // Two lines of ink can fit even when two full font lines cannot.
+        const bool tightLines =
+                !fullLines && rowHeight >= durationRowHeight(dateInk + timeInk + ui::px(2));
+        const auto paintLabel = [&](const QRect &area, const QString &label, Qt::Alignment align,
+                                    const QFont &font, const QColor &color) {
+            painter.setFont(font);
+            painter.setPen(color);
+            if (tightLines)
+                ui::drawOpticalPrivateText(painter, area, label, align);
+            else
+                ui::drawInterfaceText(painter, area, label, align);
+        };
         for (int index = 0; index < 42; ++index) {
             const auto date = first.addDays(index);
             const int row = index / 7, column = index % 7;
@@ -632,7 +676,7 @@ protected:
             const bool future = date > today, other = date.month() != month.month();
             const qint64 time = future ? 0 : days.value(date);
             const int shade = future ? 0 : level(time);
-            painter.fillRect(cell, levelColor(this, shade));
+            painter.fillRect(cell, calendarColor(this, shade, colorDisplay));
             if (shade < 3) {
                 QPen edge(future ? ui::dividerColor(this) : palette().color(QPalette::Mid),
                           ui::metrics::control::border, future ? Qt::DashLine : Qt::SolidLine);
@@ -644,15 +688,24 @@ protected:
             const auto text = shade >= 3 ? paper : ink;
             const auto inside = cell.adjusted(sizes::dayPadding, sizes::dayPadding / 2,
                                               -sizes::dayPadding, -sizes::dayPadding / 2);
-            drawCaption(painter, inside, QString::number(date.day()), Qt::AlignLeft | Qt::AlignTop,
-                        future || other ? (shade >= 3 ? text : note) : text);
-            if (shade && rowHeight >= ui::px(72)) {
+            const auto number = QString::number(date.day());
+            QRect dateArea = inside;
+            if (tightLines)
+                dateArea.setHeight(dateInk);
+            paintLabel(dateArea, number, Qt::AlignLeft | Qt::AlignTop, numeral,
+                       (future || other) && shade < 3 && !(colorDisplay && shade) ? note : text);
+            if (shade && showDuration) {
+                QRect timeArea = inside;
+                if (tightLines)
+                    timeArea.setTop(timeArea.bottom() - timeInk + 1);
+                else if (!fullLines)
+                    timeArea.adjust(ui::interfaceTextWidth(number, numeral) + ui::px(4), 0, 0, 0);
                 // A narrow cell, as on a phone, writes "45m" or "1h04".
                 auto label = shortDuration(time);
-                if (ui::interfaceTextWidth(label, value) > inside.width())
+                if (ui::interfaceTextWidth(label, value) > timeArea.width())
                     label = compactDuration(time);
-                if (ui::interfaceTextWidth(label, value) <= inside.width())
-                    drawText(painter, inside, label, Qt::AlignRight | Qt::AlignBottom, value, text);
+                if (ui::interfaceTextWidth(label, value) <= timeArea.width())
+                    paintLabel(timeArea, label, Qt::AlignRight | Qt::AlignBottom, value, text);
             }
             if (date == today) {
                 QPen outline(ink, sizes::todayOutline);
@@ -666,15 +719,29 @@ protected:
     }
 
 private:
+    const bool colorDisplay;
     QDate month, today;
     QMap<QDate, qint64> days;
+
+    int headerHeight() const
+    {
+        return ui::interfaceLineHeight(ui::captionFont()) + 2 * sizes::dayPadding;
+    }
+
+    static int durationRowHeight(int textHeight)
+    {
+        return qMax(ui::px(72), textHeight + sizes::dayGap + sizes::dayPadding);
+    }
 };
 
 // "Less", the five shades and "More".
 class ShadeLegend final : public QWidget
 {
 public:
-    explicit ShadeLegend(QWidget *parent) : QWidget(parent) { }
+    ShadeLegend(QWidget *parent, bool colorDisplay) : QWidget(parent), colorDisplay(colorDisplay)
+    {
+        setObjectName("activityLegend");
+    }
 
 protected:
     void paintEvent(QPaintEvent *) override
@@ -690,7 +757,7 @@ protected:
         const int side = sizes::legendSwatch;
         for (int shade = 0; shade < 5; ++shade) {
             const QRect swatch(x, (height() - side) / 2, side, side);
-            painter.fillRect(swatch, levelColor(this, shade));
+            painter.fillRect(swatch, calendarColor(this, shade, colorDisplay));
             if (shade < 3)
                 ui::paintEdges(painter, swatch,
                                ui::Edges(Qt::TopEdge) | Qt::BottomEdge | Qt::LeftEdge
@@ -701,13 +768,24 @@ protected:
         drawCaption(painter, QRect(x + ui::px(4), 0, width(), height()),
                     strings::get("activity.more"), Qt::AlignLeft | Qt::AlignVCenter, ink);
     }
+
+private:
+    const bool colorDisplay;
 };
 
 // Every week of the year as a column of seven days, with month initials below.
 class YearStrip final : public QWidget
 {
 public:
-    explicit YearStrip(QWidget *parent) : QWidget(parent) { setObjectName("rrActivityYear"); }
+    YearStrip(QWidget *parent, bool colorDisplay) : QWidget(parent), colorDisplay(colorDisplay)
+    {
+        setObjectName("activityYear");
+    }
+
+    int preferredHeight(int availableWidth) const
+    {
+        return 7 * widthStep(availableWidth) + labelHeight() + 2 * sizes::yearPadding;
+    }
 
     int setYear(const QMap<QDate, qint64> &values, const QDate &now, const QDate &since)
     {
@@ -741,14 +819,15 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override
     {
+        if (!today.isValid())
+            return;
         QPainter painter(this);
         const QDate start = activity::weekStart(QDate(today.year(), 1, 1));
-        const int weeks = int(start.daysTo(QDate(today.year(), 12, 31))) / 7 + 1;
-        const int inner = width() - 2 * chrome::inset;
-        const QFont initial(ui::captionFont(chrome::captionLabelText));
-        const int labels = ui::interfaceLineHeight(initial) + ui::px(6);
-        const int step = qMax(3, qMin(inner / weeks, (height() - labels) / 7));
-        const int square = qMax(2, qMin<int>(sizes::yearSquare, step - sizes::yearGap));
+        const int weeks = weekCount();
+        const int labels = labelHeight();
+        const int heightStep = (height() - labels - 2 * sizes::yearPadding) / 7;
+        const int step = qMax(3, qMin(widthStep(width()), heightStep));
+        const int square = qMax(2, step - sizes::yearGap);
         const int left = (width() - (weeks * step - (step - square))) / 2;
         const int top = qMax(0, (height() - labels - 7 * step) / 2);
         for (int week = 0; week < weeks; ++week)
@@ -758,7 +837,7 @@ protected:
                 const bool known = first.isValid() && date >= first && date <= today;
                 const int shade = known ? level(days.value(date)) : 0;
                 if (shade)
-                    painter.fillRect(area, levelColor(this, shade, true));
+                    painter.fillRect(area, calendarColor(this, shade, colorDisplay, true));
                 else
                     ui::paintEdges(painter, area,
                                    ui::Edges(Qt::TopEdge) | Qt::BottomEdge | Qt::LeftEdge
@@ -783,32 +862,53 @@ protected:
     }
 
 private:
+    const bool colorDisplay;
     QMap<QDate, qint64> days;
     QDate today, first;
     int readingDays = 0;
+
+    int weekCount() const
+    {
+        const int year = today.year();
+        return today.isValid()
+                ? int(activity::weekStart(QDate(year, 1, 1)).daysTo(QDate(year, 12, 31))) / 7 + 1
+                : 53;
+    }
+
+    int widthStep(int availableWidth) const
+    {
+        return qMax(3, (availableWidth - 2 * sizes::yearInset) / weekCount());
+    }
+
+    int labelHeight() const
+    {
+        return ui::interfaceLineHeight(ui::captionFont(chrome::captionLabelText)) + ui::px(6);
+    }
 };
 } // namespace
 
 class ActivityCalendar final : public ActivityPage
 {
 public:
-    explicit ActivityCalendar(QWidget *parent) : ActivityPage(parent)
+    ActivityCalendar(QWidget *parent, bool colorDisplay) : ActivityPage(parent)
     {
-        setObjectName("rrActivityCalendar");
-        months = new ui::PagerBar(this, "rrActivityMonths");
+        setObjectName("activityCalendar");
+        months = new ui::PagerBar(this, "activityMonths");
         months->setTopDivider(false);
         ui::readerStyle(months->counter,
                         ui::styles::font(ui::metrics::text::small, true)
                                 + "background:transparent;");
         connect(months->previous, &QPushButton::clicked, this, [this] { step(-1); });
         connect(months->next, &QPushButton::clicked, this, [this] { step(1); });
-        streak = new StatsCell(this, "rrActivityCurrentStreak", strings::get("activity.streak"));
-        longest = new StatsCell(this, "rrActivityLongest", strings::get("activity.longest"));
-        month = new StatsCell(this, "rrActivityMonthTotal", strings::get("activity.this_month"));
-        grid = new MonthGrid(this);
-        legend = new ShadeLegend(this);
-        yearBand = band(this, "rrActivityYearBand");
-        year = new YearStrip(this);
+        streak =
+                new StatsCell(this, "activityCurrentStreak", strings::get("activity.streak"), true);
+        longest = new StatsCell(this, "activityLongest", strings::get("activity.longest"), true);
+        month = new StatsCell(this, "activityMonthTotal", strings::get("activity.this_month"),
+                              true);
+        grid = new MonthGrid(this, colorDisplay);
+        legend = new ShadeLegend(this, colorDisplay);
+        yearBand = band(this, "activityYearBand");
+        year = new YearStrip(this, colorDisplay);
         cells = { streak, longest, month };
     }
 
@@ -925,13 +1025,13 @@ private:
         columns = 3;
         // The pager keeps its own height; the rule under it sits below.
         months->setGeometry(0, 0, width(), pager);
-        const int cellsBottom =
-                placeCells(cells, pager + ui::metrics::control::border, width(), columns);
+        const int cellsBottom = placeCells(cells, pager + ui::metrics::control::border, width(),
+                                           columns, 0, StatsCell::compactHeight());
         const int header = ui::metrics::list::headerHeight;
-        // The year needs room for seven rows of squares and the month initials.
-        const int yearHeight = ui::px(150);
-        const bool showYear =
-                height() - cellsBottom - legendHeight - header - yearHeight >= ui::px(420);
+        const int preferredYearHeight = year->preferredHeight(width());
+        const int yearRoom = height() - cellsBottom - legendHeight - header - grid->minimumHeight();
+        const int yearHeight = qMin(preferredYearHeight, yearRoom);
+        const bool showYear = yearHeight >= qMin(preferredYearHeight, ui::px(150));
         yearBand->setVisible(showYear);
         year->setVisible(showYear);
         const int gridHeight =
@@ -939,7 +1039,9 @@ private:
         grid->setGeometry(0, cellsBottom, width(), gridHeight);
         legend->setGeometry(0, cellsBottom + gridHeight, width(), legendHeight);
         yearBand->setGeometry(0, cellsBottom + gridHeight + legendHeight, width(), header);
-        year->setGeometry(0, cellsBottom + gridHeight + legendHeight + header, width(), yearHeight);
+        if (showYear)
+            year->setGeometry(0, cellsBottom + gridHeight + legendHeight + header, width(),
+                              yearHeight);
         update();
     }
 
@@ -1180,7 +1282,7 @@ public:
         if (!hiddenRow)
             return;
         hiddenLink =
-                new LinkRow(this, "rrActivityHiddenBooks", strings::get("activity.hidden_books"));
+                new LinkRow(this, "activityHiddenBooks", strings::get("activity.hidden_books"));
         hiddenLink->hide();
         connect(hiddenLink, &QPushButton::clicked, this, [this] {
             if (hiddenRequested)
@@ -1311,7 +1413,7 @@ private:
                 const auto &month = months[item.month];
                 if (item.book < 0) {
                     if (bandsUsed == bands.size())
-                        bands.append(band(this, "rrActivityMonthBand"));
+                        bands.append(band(this, "activityMonthBand"));
                     auto *header = bands[bandsUsed++];
                     setBand(header,
                             month.month.isValid()
@@ -1360,8 +1462,8 @@ private:
             bands[index]->hide();
         for (int index = rowsUsed; index < rows.size(); ++index)
             rows[index]->hide();
-        empty->setVisible(pages.isEmpty());
         empty->setGeometry(chrome::inset, 0, width() - 2 * chrome::inset, height());
+        empty->setVisible(pages.isEmpty());
         pager->setGeometry(0, height() - chrome::actionHeight, width(), chrome::actionHeight);
         pager->setPage(page, qMax(1, int(pages.size())));
         // Only the shown rows ask for covers. A new request replaces an older
@@ -1409,7 +1511,7 @@ namespace {
 class HourBars final : public QWidget
 {
 public:
-    explicit HourBars(QWidget *parent) : QWidget(parent) { setObjectName("rrActivityHours"); }
+    explicit HourBars(QWidget *parent) : QWidget(parent) { setObjectName("activityHours"); }
 
     void setHours(const QVector<qint64> &values, int peak)
     {
@@ -1627,7 +1729,7 @@ int badgeColumn(const QVector<activity::Milestone> &milestones)
 class Badges final : public QWidget
 {
 public:
-    explicit Badges(QWidget *parent, const QString &name = QStringLiteral("rrActivityMilestones"))
+    explicit Badges(QWidget *parent, const QString &name = QStringLiteral("activityMilestones"))
         : QWidget(parent)
     {
         setObjectName(name);
@@ -1771,15 +1873,15 @@ class ActivityRecordsPage final : public ActivityPage
 public:
     explicit ActivityRecordsPage(QWidget *parent) : ActivityPage(parent)
     {
-        setObjectName("rrActivityRecords");
-        hoursBand = band(this, "rrActivityHoursBand");
+        setObjectName("activityRecords");
+        hoursBand = band(this, "activityHoursBand");
         hours = new HourBars(this);
-        recordsBand = band(this, "rrActivityRecordsBand");
+        recordsBand = band(this, "activityRecordsBand");
         for (int index = 0; index < 3; ++index)
             records.append(new RecordRow(this));
-        milestonesBand = band(this, "rrActivityMilestonesBand");
+        milestonesBand = band(this, "activityMilestonesBand");
         badges = new Badges(this);
-        all = new LinkRow(this, "rrActivityAllMilestones", strings::get("activity.all_milestones"));
+        all = new LinkRow(this, "activityAllMilestones", strings::get("activity.all_milestones"));
         connect(all, &QPushButton::clicked, this, [this] {
             if (allRequested)
                 allRequested();
@@ -1884,8 +1986,6 @@ private:
             // A short landscape screen, such as a phone's, keeps the three
             // records whole: the milestones give way to their link.
             const bool badgesShown = height() - header - ui::px(220) - link >= header + 3 * row;
-            milestonesBand->setVisible(badgesShown);
-            badges->setVisible(badgesShown);
             const int badgeHeight = badgesShown ? int(ui::px(220)) : 0;
             const int upper = height() - (badgesShown ? header + badgeHeight : 0) - link;
             const int half = width() / 2;
@@ -1898,13 +1998,13 @@ private:
                                             width() - half - border, row);
             milestonesBand->setGeometry(0, upper, width(), header);
             badges->setGeometry(0, upper + header, width(), badgeHeight);
+            milestonesBand->setVisible(badgesShown);
+            badges->setVisible(badgesShown);
             badges->setMilestones(picks, qMax(1, int(picks.size())), true);
             all->setGeometry(0, height() - link, width(), link);
             update();
             return;
         }
-        milestonesBand->show();
-        badges->show();
         const int badgeHeight = ui::px(400);
         badges->setMilestones(picks, qMax(1, (int(picks.size()) + 1) / 2), true);
         const int chart = qMax(ui::px(150), height() - 3 * header - 3 * row - badgeHeight - link);
@@ -1923,6 +2023,8 @@ private:
         milestonesBand->setGeometry(0, y, width(), header);
         y += header;
         badges->setGeometry(0, y, width(), qMax(ui::px(120), height() - y - link));
+        milestonesBand->show();
+        badges->show();
         all->setGeometry(0, height() - link, width(), link);
         update();
     }
@@ -1948,13 +2050,13 @@ public:
     explicit ActivityMilestones(QWidget *parent) : ActivityPage(parent)
     {
         // Not "…MilestonesPage": the pager names its counter that.
-        setObjectName("rrActivityMilestonesScreen");
+        setObjectName("activityMilestonesScreen");
         const char *const names[] = { "Books", "Hours", "Streak", "Days" };
         for (int kind = 0; kind < 4; ++kind) {
-            bands.append(band(this, QString("rrActivity%1MilestonesBand").arg(names[kind])));
-            ladders.append(new Badges(this, QString("rrActivity%1Milestones").arg(names[kind])));
+            bands.append(band(this, QString("activity%1MilestonesBand").arg(names[kind])));
+            ladders.append(new Badges(this, QString("activity%1Milestones").arg(names[kind])));
             auto *phrase = new ui::InterfaceLabel(this);
-            phrase->setObjectName(QString("rrActivity%1MilestonesPhrase").arg(names[kind]));
+            phrase->setObjectName(QString("activity%1MilestonesPhrase").arg(names[kind]));
             phrase->setWordWrap(true);
             phrase->setAlignment(Qt::AlignLeft | Qt::AlignTop);
             ui::readerStyle(phrase,
@@ -1962,7 +2064,7 @@ public:
                                     + "background:transparent;color:palette(placeholder-text);");
             phrases.append(phrase);
         }
-        pager = new ui::PagerBar(this, "rrActivityMilestones");
+        pager = new ui::PagerBar(this, "activityMilestones");
         connect(pager->previous, &QPushButton::clicked, this, [this] {
             page = pager->turnTarget(-1);
             arrange();
@@ -2127,11 +2229,12 @@ private:
                 rowTops[row] = room * row / rows;
         for (int kind = 0; kind < 4; ++kind) {
             const bool shown = kind / perPage == page;
-            bands[kind]->setVisible(shown);
-            ladders[kind]->setVisible(shown);
-            phrases[kind]->setVisible(shown);
-            if (!shown)
+            if (!shown) {
+                bands[kind]->hide();
+                ladders[kind]->hide();
+                phrases[kind]->hide();
                 continue;
+            }
             const int slot = kind % perPage;
             const int column = slot % columns, row = slot / columns;
             const int left = width() * column / columns + (column ? border : 0);
@@ -2149,8 +2252,10 @@ private:
                                                - sizes::milestoneGap - bottomGap);
             phrases[kind]->setGeometry(left + chrome::inset, bottom - phraseHeight - bottomGap,
                                        textWidth, phraseHeight);
+            bands[kind]->show();
+            ladders[kind]->show();
+            phrases[kind]->show();
         }
-        pager->setVisible(pages > 1);
         pager->setGeometry(0, height() - chrome::actionHeight, width(), chrome::actionHeight);
         pager->setPage(page, pages);
         update();
@@ -2180,7 +2285,7 @@ public:
                 + sizes::labelGap + ui::px(110);
     }
 
-    explicit BookChart(QWidget *parent) : QWidget(parent) { setObjectName("rrActivityBookChart"); }
+    explicit BookChart(QWidget *parent) : QWidget(parent) { setObjectName("activityBookChart"); }
 
     // Percent at the end of each reading day, oldest first, and the projected
     // finish date or an invalid date.
@@ -2416,7 +2521,7 @@ public:
 
     explicit BookHeading(QWidget *parent) : QWidget(parent)
     {
-        setObjectName("rrActivityBookHeading");
+        setObjectName("activityBookHeading");
     }
 
     void setBook(const QString &name, const QString &by, int value, bool done)
@@ -2528,17 +2633,17 @@ class ActivityBookPage final : public ActivityPage
 public:
     explicit ActivityBookPage(QWidget *parent) : ActivityPage(parent)
     {
-        setObjectName("rrActivityBookPage");
+        setObjectName("activityBookPage");
         heading = new BookHeading(this);
-        timeCell = new StatsCell(this, "rrActivityBookTime", strings::get("activity.time_read"));
+        timeCell = new StatsCell(this, "activityBookTime", strings::get("activity.time_read"));
         sessionsCell =
-                new StatsCell(this, "rrActivityBookSessions", strings::get("activity.sessions"));
-        lastCell = new StatsCell(this, "rrActivityBookLast", strings::get("activity.to_finish"));
+                new StatsCell(this, "activityBookSessions", strings::get("activity.sessions"));
+        lastCell = new StatsCell(this, "activityBookLast", strings::get("activity.to_finish"));
         cells = { timeCell, sessionsCell, lastCell };
-        chartBand = band(this, "rrActivityChartBand");
+        chartBand = band(this, "activityChartBand");
         chart = new BookChart(this);
-        sessionsBand = band(this, "rrActivitySessionsBand");
-        pager = new ui::PagerBar(this, "rrActivitySessions");
+        sessionsBand = band(this, "activitySessionsBand");
+        pager = new ui::PagerBar(this, "activitySessions");
         connect(pager->previous, &QPushButton::clicked, this,
                 [this] { showSessions(pager->turnTarget(-1)); });
         connect(pager->next, &QPushButton::clicked, this,
@@ -2747,14 +2852,14 @@ private:
     }
 };
 
-ActivityView::ActivityView(QWidget *parent) : ui::Panel(parent)
+ActivityView::ActivityView(QWidget *parent, bool colorDisplay) : ui::Panel(parent)
 {
-    setObjectName("rrActivity");
+    setObjectName("activity");
     header = new ui::Panel(this, Qt::BottomEdge);
-    header->setObjectName("rrActivityHeader");
+    header->setObjectName("activityHeader");
     static_cast<ui::Panel *>(header)->setEdgeWidth(chrome::heavyRule);
     back = new ui::CellButton(ui::ControlIcon::Back, header);
-    back->setObjectName("rrActivityBack");
+    back->setObjectName("activityBack");
     back->setAccessibleName(strings::get("common.back"));
     back->setRule(Qt::RightEdge);
     back->hide();
@@ -2767,12 +2872,12 @@ ActivityView::ActivityView(QWidget *parent) : ui::Panel(parent)
         arrange();
     });
     title = new reader::SettingsTitle(strings::get("activity.title"), header);
-    title->setObjectName("rrActivityTitle");
+    title->setObjectName("activityTitle");
     title->setContentsMargins(chrome::inset, 0, chrome::inset, 0);
     ui::readerStyle(title, ui::styles::brand(chrome::titleText) + "background:transparent;");
     // A book's page can hide the book from the lists or delete its activity.
     hideCell = new ui::CellButton(ui::ControlIcon::Hidden, header);
-    hideCell->setObjectName("rrActivityHideBook");
+    hideCell->setObjectName("activityHideBook");
     hideCell->setCheckable(true);
     hideCell->setRule(Qt::LeftEdge);
     hideCell->hide();
@@ -2781,7 +2886,7 @@ ActivityView::ActivityView(QWidget *parent) : ui::Panel(parent)
             hideRequested(bookKey, hidden);
     });
     deleteCell = new ui::CellButton(ui::ControlIcon::Trash, header);
-    deleteCell->setObjectName("rrActivityDeleteBook");
+    deleteCell->setObjectName("activityDeleteBook");
     deleteCell->setAccessibleName(strings::get("activity.delete_book"));
     deleteCell->setToolTip(strings::get("activity.delete_book"));
     deleteCell->setRule(Qt::LeftEdge);
@@ -2791,7 +2896,7 @@ ActivityView::ActivityView(QWidget *parent) : ui::Panel(parent)
             deleteRequested(bookKey, activity::bookTotal(records, bookKey, summary.today).title);
     });
     close = new ui::CellButton(ui::ControlIcon::Close, header);
-    close->setObjectName("rrActivityClose");
+    close->setObjectName("activityClose");
     close->setAccessibleName(strings::get("activity.close"));
     close->setRule(Qt::LeftEdge);
     connect(close, &QPushButton::clicked, this, [this] {
@@ -2799,13 +2904,13 @@ ActivityView::ActivityView(QWidget *parent) : ui::Panel(parent)
             closed();
     });
     message = new ui::InterfaceLabel(this);
-    message->setObjectName("rrActivityMessage");
+    message->setObjectName("activityMessage");
     message->setAlignment(Qt::AlignCenter);
     message->setWordWrap(true);
     ui::readerStyle(message, ui::styles::font(chrome::labelText) + "background:transparent;");
     overview = new ActivityOverview(this);
-    calendar = new ActivityCalendar(this);
-    books = new ActivityBooks(this, "rrActivityBooks", "rrActivityBook", true);
+    calendar = new ActivityCalendar(this, colorDisplay);
+    books = new ActivityBooks(this, "activityBooks", "activityBook", true);
     books->chosen = [this](QDate month, const QString &key) {
         for (const auto &group : summary.months)
             if (group.month == month && group.copies.contains(key)) {
@@ -2828,13 +2933,13 @@ ActivityView::ActivityView(QWidget *parent) : ui::Panel(parent)
         detail = Detail::Hidden;
         arrange();
     };
-    hiddenPage = new ActivityBooks(this, "rrActivityHidden", "rrActivityHiddenBook", false);
+    hiddenPage = new ActivityBooks(this, "activityHidden", "activityHiddenBook", false);
     hiddenPage->chosen = [this](QDate, const QString &key) {
         openBook(key);
         bookReturn = Detail::Hidden;
     };
     hiddenPage->coversRequested = books->coversRequested;
-    copiesPage = new ActivityBooks(this, "rrActivityCopies", "rrActivityCopy", false);
+    copiesPage = new ActivityBooks(this, "activityCopies", "activityCopy", false);
     copiesPage->showCopySource = true;
     copiesPage->chosen = [this](QDate, const QString &key) {
         openBook(key);
@@ -2857,7 +2962,7 @@ ActivityView::ActivityView(QWidget *parent) : ui::Panel(parent)
                                       ui::ControlIcon::Books, ui::ControlIcon::Crown };
     for (int index = 0; index < 4; ++index) {
         auto *tab = new ui::CellButton(icons[index], header);
-        tab->setObjectName(QString("rrActivity%1Tab").arg(names[index]));
+        tab->setObjectName(QString("activity%1Tab").arg(names[index]));
         tab->setAccessibleName(strings::get(labels[index]));
         tab->setToolTip(strings::get(labels[index]));
         tab->setCheckable(true);
@@ -3102,8 +3207,8 @@ void ActivityView::arrange()
     const int tabsLeft = width() - cell * (sub ? 1 + actions : 1 + int(tabs.size()));
     title->setGeometry(sub ? cell : 0, 0, tabsLeft - (sub ? cell : 0), cellHeight);
     for (int index = 0; index < tabs.size(); ++index) {
-        tabs[index]->setVisible(!sub);
         tabs[index]->setGeometry(tabsLeft + index * cell, 0, cell, cellHeight);
+        tabs[index]->setVisible(!sub);
         tabs[index]->setChecked(int(current) == index);
         tabs[index]->setEnabled(ready);
     }

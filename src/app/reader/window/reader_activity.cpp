@@ -1,11 +1,15 @@
 #include "reader_p.h"
-#include "platform/api/kobo_refresh.h"
+#include "platform/api/display_refresh.h"
 #include "reading/reading_activity.h"
 #include "reading/reading_progress.h"
 #include "support/strings.h"
 #include "ui/style/styles.h"
 #include <QDateTime>
 #include <QUrl>
+
+#ifndef KOBALT_ACTIVITY_CALENDAR_COLORS
+#  define KOBALT_ACTIVITY_CALENDAR_COLORS 1
+#endif
 
 namespace kobalt::reader {
 using kobalt::platform::textRefresh;
@@ -38,30 +42,35 @@ QDate Reader::activityToday() const
                                                              : QDateTime::currentMSecsSinceEpoch());
 }
 
-// Stats loads the history when it opens, for the Activity row's summary and
-// for Activity when it is open. The read runs on the profile writer thread.
+// Stats loads today's reading time and the current streak. Opening Activity
+// loads the full history. Both reads run on the profile writer thread.
 void Reader::loadActivity()
 {
     if (!book || !book->tracksReadingHistory())
         return;
     if (!activityRecords)
         activityRecords = std::make_unique<ActivityRecordStore>(book->paths().directory);
-    // The summary is computed with the read, off the interface thread: years
-    // of sessions take a while on a Kobo.
+    const bool full = activityOpen();
     const auto today = activityToday();
     const auto unsaved = book->readingDays();
     auto summary = std::make_shared<activity::Summary>();
     QPointer<Reader> guard(this);
     activityRecords->load(
-            book->readingOpeningId(),
-            [summary, today, unsaved](const ActivityRecords &records) {
-                *summary = activity::summarize(records, today, unsaved);
+            book->readingOpeningId(), activity::weekStart(today),
+            [summary, today, unsaved, full](const ActivityRecords &records) {
+                if (full) {
+                    *summary = activity::summarize(records, today, unsaved);
+                } else {
+                    const auto caption = activity::summarizeCaption(records, today, unsaved);
+                    summary->todayMilliseconds = caption.todayMilliseconds;
+                    summary->current = caption.current;
+                }
             },
-            [guard, summary](bool ok, ActivityRecords records) {
+            [guard, summary, full](bool ok, ActivityRecords records) {
                 if (!guard || !guard->book)
                     return;
                 if (!ok) {
-                    if (guard->activityOpen())
+                    if (full && guard->activityOpen())
                         guard->activityView->setUnavailable();
                     return;
                 }
@@ -71,14 +80,15 @@ void Reader::loadActivity()
                                                                    .arg(time)
                                                                    .arg(summary->current.days)
                                                          : time);
-                if (!guard->activityOpen())
+                if (!full || !guard->activityOpen())
                     return;
                 guard->activityView->setRecords(std::move(records), std::move(*summary));
                 const auto currentBook = guard->wordsBook();
                 if (guard->activityView->bookOpen(currentBook))
                     guard->mapActivityBook(currentBook);
                 prepareRefresh(guard->activityView);
-            });
+            },
+            full ? ActivityRecordStore::Scope::Full : ActivityRecordStore::Scope::Caption);
 }
 
 // Hiding keeps the book's time and only takes it out of the lists, so it
@@ -103,9 +113,9 @@ void Reader::deleteActivityBook(const QString &key, const QString &title)
             { strings::get("activity.delete_detail").arg(title),
               strings::get("activity.delete_title"),
               {} },
-            { strings::get("common.cancel"), "rrActivityKeepBook" },
-            { strings::get("activity.delete_confirm"), "rrActivityConfirmDelete" });
-    choice->setObjectName("rrActivityDelete");
+            { strings::get("common.cancel"), "activityKeepBook" },
+            { strings::get("activity.delete_confirm"), "activityConfirmDelete" });
+    choice->setObjectName("activityDelete");
     choice->setDimmed(true);
     choice->setGeometry(rect());
     ui::readerStyle(choice->descriptionLabel(),
@@ -146,7 +156,7 @@ void Reader::finishActivityEdit(bool ok)
 {
     if (!ok)
         showNotice({ strings::get("activity.title"), strings::get("activity.change_not_saved"),
-                     QStringLiteral("rrActivityWriteError") });
+                     QStringLiteral("activityWriteError") });
     if (activityOpen() || !chapterGraph->isHidden())
         loadActivity();
 }
@@ -159,7 +169,9 @@ void Reader::openActivity()
     session->cancelPendingTurn();
     ++activityOpening;
     if (!activityView) {
-        activityView = new ActivityView(this);
+        const bool calendarColors =
+                KOBALT_ACTIVITY_CALENDAR_COLORS && services.colorDisplay && services.colorDisplay();
+        activityView = new ActivityView(this, calendarColors);
         activityView->closed = [this] { closeActivity(); };
         activityView->hideRequested = [this](const QString &key, bool hidden) {
             hideActivityBook(key, hidden);
@@ -198,11 +210,11 @@ void Reader::showActivityWelcome()
                                        { strings::get("activity.welcome_description"),
                                          strings::get("activity.welcome_title"),
                                          {},
-                                         "rrActivityWelcomeTitle" },
-                                       { strings::get("common.ok"), "rrActivityWelcomeClose" });
+                                         "activityWelcomeTitle" },
+                                       { strings::get("common.ok"), "activityWelcomeClose" });
     activityWelcome = notice;
-    notice->setObjectName("rrActivityWelcome");
-    notice->descriptionLabel()->setObjectName("rrActivityWelcomeText");
+    notice->setObjectName("activityWelcome");
+    notice->descriptionLabel()->setObjectName("activityWelcomeText");
     notice->setGeometry(rect());
     notice->dismissed = [this] { closePopup(activityWelcome); };
     connect(notice->primaryButton(), &QPushButton::clicked, this,

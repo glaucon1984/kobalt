@@ -59,7 +59,9 @@ The report compares each timing metric as the median of the process medians. A s
 
 `touched_by` lists the changed files under a metric's source paths. A flagged metric that no changed file touches is reported as unexpected.
 
-Each performance process runs under `taskpolicy -t 0 -l 0`. Without it, macOS moves whole processes between fast and slow cores, and medians of the same build differed by up to 70% on the measured Mac. With it, they stayed within about 20%, mostly within 10%. Timings compare only on the same machine. The report tells you to measure again when the machine model, the power source or Low Power Mode differs between the runs. Do not run builds or other heavy work during a run.
+Linux pins each performance process and its worker threads to the first logical CPU allowed by the host. To select CPUs, set `KOBALT_PERF_CPUS=2` or a list such as `KOBALT_PERF_CPUS=2-3,6` on both runs. The runner checks the effective CPU list and records it in the run metadata. The comparator skips timings from different CPU lists and fails the resource gate for those comparisons. In a virtual machine the IDs identify guest CPUs.
+
+On macOS each performance process launched by the preset runs under `taskpolicy -t 0 -l 0`. This leaves individual core placement to macOS. Without it, macOS moves whole processes between fast and slow cores, and medians of the same build differed by up to 70% on the measured Mac. With it, they stayed within about 20%, mostly within 10%. Timings compare only on the same machine. The report tells you to measure again when the machine model, the power source or Low Power Mode differs between the runs. Do not run builds or other heavy work during a run.
 
 ## Machine load
 
@@ -96,6 +98,8 @@ The scenarios cover book opening and closing, page turns, a page turn back into 
 `book.open` closes the open book, reopens it at the saved position and samples `reader-shown`. `book.close` turns a page and closes the book, and samples `book-close`. On the measured Mac, a close took about 125 ms while picker fonts were added to Qt's font database, because removing them made Qt rebuild that database. With private picker fonts it takes about 22 ms. `book.open.large` removes the disposable caches and opens War and Peace, so each sample parses and lays out the whole book. `reflow.font-size` taps the larger and smaller text-size buttons in the reading menu, in turn. While the menu is open, only a preview of the current chapter reflows, so the scenario times the menu's close until the reflowed book page has rendered. It also records the engine's `render_ms`. `memory.reading` records the resident size after the reading scenarios, and `memory.peak` the peak resident size at the end of the run, both in KiB. Both depend on what ran earlier in the process, so compare them only between runs with the same filter. `memory.kobalt.reading` and `memory.kobalt.peak` record the same values minus the resident size when the first book began to open. The reader logs that base as `base_rss_kib` in a `memory-base` event. On a Kobo the base is Nickel with Kobalt loaded but not yet reading, taken before Kobalt prepares the last book after a restart, so these two show Kobalt's own share without the host, and Qt 5 and Qt 6 compare directly. On the Mac the base is the app before its first book.
 
 The `panel.styling.widows` and `panel.styling.page-spacing` scenarios separate entry from prepared previews. The `.entry` timer starts before pressing Styling and ends when the preview has painted, including tab entry and preparation of the requested preview. Its stages also report the modal event and sample wait. The `.prepared` scenario opens and closes the requested sheet once before measuring cached reopening. Compare both metrics; timing only the modal can hide work moved into the tab.
+
+The opt-in `panel.percentage-format`, `panel.stats`, `panel.appearance.text.prepared`, `panel.fonts.reader` and `panel.fonts.header-footer` scenarios time the opening tap until the target widget is visible. The Text scenario waits for the reader to prepare its hidden controls before the tap. Run each scenario in a fresh process to compare first opens.
 
 `panel-open` events time a panel from the input that opens it until its first paint has finished. They record `total_ms`, the synchronous `open_ms` and `paint_ms`, plus `range_ms` and `lookup_ms` for the dictionary and `details_ms` for a footnote. Settings splits its synchronous part into `build_ms` (building the panel on first use), `prepare_ms`, `fonts_ms` (the font rows), `controls_ms`, `fit_ms` (fitting the rows) and `open_ms`, which is then the reader refresh. `page-turn-painted` records the turn until the page paints. `render_ms` ends when the reader starts to paint: it covers the engine's page and the wait on the GUI thread. `paint_ms` covers the changed area, the paint and the flush. On some screens the flush only queues the update, and the screen composes it on the GUI thread later. That time is not part of the event, but a following input waits for it.
 
@@ -149,11 +153,12 @@ A sample is the time from `mark` to `mark_end`. With `"resources": true` in `sam
 
 The comparison adds a metric `<scenario>:<stage>` for each stage. It uses the median of a time, the last value of `_end_kib` and `peak_kib`, and the mean per sample of every other amount, so one write in ten turns still shows. Two negative amounts, such as the memory that two closes free, compare by size. A change from or to zero, or across zero, has no ratio; the floor alone decides it. A growth from a negative amount counts only when the target itself reaches the floor, so memory that the system reclaimed during one base sample does not fail the gate. Counted events are exact: any change in the mean beyond the floor in `floors_count` is flagged. The CPU time of single threads stays in the raw results only, because thread names are not stable enough to compare. `eval.json` sets the bands and floors of the `resource`, `resource-memory`, `resource-io` and `resource-count` kinds.
 
-The report starts with `Resource gate: pass` or `fail`, and its last section lists the reasons. The gate fails when:
+The report starts with `Resource gate: pass` or `fail`, and its last section lists the reasons. The gate fails under any of these conditions.
 
-- a sample of the target is above a limit in `expect`;
-- a resource scenario of the base is missing from the target;
-- a resource metric is `slower` or `higher` than its band and floor allow.
+- A target sample exceeds a limit in `expect`.
+- The target is missing a resource scenario from the base.
+- A performance process failed in either run.
+- A resource metric is `slower` or `higher` than its band and floor allow.
 
 A metric that is `faster`, `lower` or `noisy` does not fail the gate. The report summary names each noisy resource metric. Repeat the measurement with more runs before drawing a conclusion about that metric. Add `-DGATE=ON` to the comparison to make the command fail with the gate:
 
@@ -278,10 +283,10 @@ A check scenario has `"kind": "check"` and `"opt_in": true`. It runs once and ta
 | --- | --- |
 | `{"remember": "start"}` | Keeps the reader's state under a name. The state has the fields of the state report, such as `font_pixels`, `bookmark_count`, `highlight_count`, `dark_mode` and `viewport_width`. With `widget` and `property`, it keeps one property of a control instead. |
 | `{"expect": "font_pixels", "above": "start"}` | Compares a state value, found by a dotted path such as `display_settings.dark_mode`. `is` and `is_not` compare with a value. `same_as`, `not_as`, `above` and `below` compare with a remembered one, at the same path or at `field`. `by` asks for an exact difference. The step waits until the comparison holds, at most `timeout` milliseconds (5000 by default), and records it under its `check` name. |
-| `{"widget": "rrDarkMode", "property": "checked", "is": true}` | Compares a property of a control in the same way. `property` is `checked` by default. |
-| `{"reveal": "rrDarkMode"}` | Pages the Settings options until the control can be pressed. `next` and `previous` name the buttons of another pager. |
-| `{"type": "word", "into": "rrSearchQuery"}` | Puts text into a field. |
-| `{"choose": "Kalam", "in": "rrSettingsFontChoices"}` | Presses the option with this label in a list, paging with `next` and `previous`. With `keep`, it first keeps the label of the checked option, and a later `"choose": "@name"` returns to it. |
+| `{"widget": "settingsDarkMode", "property": "checked", "is": true}` | Compares a property of a control in the same way. `property` is `checked` by default. |
+| `{"reveal": "settingsDarkMode"}` | Pages the Settings options until the control can be pressed. `next` and `previous` name the buttons of another pager. |
+| `{"type": "word", "into": "searchQuery"}` | Puts text into a field. |
+| `{"choose": "Kalam", "in": "settingsFontChoices"}` | Presses the option with this label in a list, paging with `next` and `previous`. With `keep`, it first keeps the label of the checked option, and a later `"choose": "@name"` returns to it. |
 
 Any step runs only `if` a control shows, or `unless` it shows. `needs` can also list `light` and `rotation`; a host without them skips the scenario.
 
