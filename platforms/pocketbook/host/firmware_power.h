@@ -60,4 +60,25 @@ bool resumeBrightnessSchedule();
 int darkenForStandby();
 // Switches the light back on at the recorded level and forgets the record. False when none.
 bool restoreStandbyLight(const char *why);
+// The light as it stands, to be kept while the reader is awake: the firmware's lock switches the
+// light off before the app hears of the standby and switches it on again at the wake, except
+// after a standby that went wrong (a lock that met the task manager's reload of the lock image:
+// the device stays awake behind the lock screen and wakes with the light off). relight() puts a
+// kept state back when the light is off although it was on; false when there was nothing to do.
+struct LightState {
+    bool known = false, on = false, scheduled = false;
+    int level = 0;
+};
+LightState lightState();
+bool relight(const LightState &before, const char *why);
+// The firmware's key lock flag (libinkview's get_keylock(), a byte of the state shared with the
+// monitor): set while the device is locked. A read of shared memory, no request.
+bool keyLocked();
+// The task the firmware has in the foreground, by its id (a task's id is its process group), as
+// libinkview's event loop reads it to decide whether this process is the one that may put the
+// device to sleep: the word at *(ivmpc)+0x28, valid while the multitasking mark at +0x3c reads
+// 0x544d (firmware 6.11's library, iv_process_event_loop_ex). Only the foreground task's loop
+// calls GoSleep(), so a foreground task that is neither the task manager (the lock screen) nor
+// alive is a device that cannot suspend. -1 when unreadable. For the log only.
+int foregroundTask();
 }

@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDialog>
 #include <QFile>
 #include <QFileInfo>
@@ -149,6 +150,7 @@ Host::Host(storage::Paths paths, EngineFontInputs fonts, QString placeholder)
         platform::setReaderRefreshWindow(reader);
         reader->checkpoint();
         qInfo("kobalt-pb: book opened");
+        noteLight();
         markCurrentBook(bookPath, QFileInfo(bookPath).completeBaseName());
         // Lock image for the first standby of this book (cover decode is asynchronous: give it a
         // moment, and try again later in case it took longer).
@@ -210,8 +212,21 @@ Host::Host(storage::Paths paths, EngineFontInputs fonts, QString placeholder)
     });
     // Diagnostics: a synced line every 30 s of awake time, to tell a hung task from a lost log tail.
     heartbeat.setInterval(30000);
-    connect(&heartbeat, &QTimer::timeout, this, [this] { qInfo("kobalt-pb: alive%s", asleep ? " (asleep)" : ""); });
+    connect(&heartbeat, &QTimer::timeout, this, &Host::logHeartbeat);
     heartbeat.start();
+    readReloadTest();
+    connect(&reloadTestTimer, &QTimer::timeout, this, [this] {
+        if (asleep || quitting || reloadTestClock.elapsed() >= reloadTestDurationMs) {
+            reloadTestTimer.stop();
+            return;
+        }
+        holdAwakeForRefresh();
+        QPointer<Host> self(this);
+        requestLockImageReload("test", [self] {
+            if (self)
+                self->releaseAwakeForRefresh();
+        });
+    });
     syncPoll.setInterval(200);
     connect(&syncPoll, &QTimer::timeout, this, [this] {
         auto *reader = controller.window();
@@ -365,6 +380,17 @@ void Host::taskBackground() {
     if (!reader || quitting || asleep || currentWidget() != reader)
         return;
     asleep = true;
+    // From here to the wake no reload request reaches the task manager, and the log says how
+    // close the last one came and what the firmware's state is.
+    lockReloadsStandby(true);
+    reloadTestTimer.stop();
+    standbyBeganMs = QDateTime::currentMSecsSinceEpoch();
+    standbyAwake.start();
+    notSuspendedReported = false;
+    lightAtStandby = lightAwake;
+    qInfo("kobalt-pb: standby: last page turn %lld ms ago, %s; %s",
+          lastPageTurn.isValid() ? static_cast<long long>(lastPageTurn.elapsed()) : -1LL,
+          lockReloadStatus().constData(), firmwareState().constData());
     // A USB cable to a PC arrives as this same event (the firmware's PC Link / Charge prompt
     // takes the foreground); PC Link then takes the storage away and ends the app without a
     // close. Such a session is not resumed from the boot capture: the next open gets the
@@ -378,7 +404,8 @@ void Host::taskBackground() {
         releaseAwakeForRefresh();
     }
     if (lockImageReloadInFlight())
-        qWarning("kobalt-pb: standby while a lock image reload is in flight (half-asleep risk)");
+        qWarning("kobalt-pb: standby while a lock image reload is in flight (half-asleep risk): %s",
+                 lockReloadStatus().constData());
     // sleepReader() composes the sleep image only while the reader reports itself ready, which
     // includes updatesEnabled(); disable painting only afterwards, before the hide.
     reader->sleepReader();
@@ -504,12 +531,36 @@ void Host::finishWake(const char *how) {
     powerOffWakeHold = false;
     powerOffWakeFallback.stop();
     asleep = false;
+    lockReloadsStandby(false);
     powerOffDueAt = LONG_MIN;
     if (standbyLightOff) {
         standbyLightOff = false;
         restoreStandbyLight(how);
     }
-    qInfo("kobalt-pb: wake (%s)", how);
+    qInfo("kobalt-pb: wake (%s) after %lld s, awake for %lld s of them; %s", how,
+          static_cast<long long>((QDateTime::currentMSecsSinceEpoch() - standbyBeganMs) / 1000),
+          static_cast<long long>(standbyAwake.isValid() ? standbyAwake.elapsed() / 1000 : -1),
+          firmwareState().constData());
+    // The firmware lights the panel again at the resume, before this runs. After a standby that
+    // went wrong it did not (2026-11-29: awake behind the lock screen for five minutes, then a
+    // wake with the light off): the light that was on before the standby is switched on again,
+    // after a second look in case the firmware is only late.
+    if (lightAtStandby.known && lightAtStandby.on && !frontlightEnabled()) {
+        qInfo("kobalt-pb: frontlight off at the wake, on at %d before the standby: looking again in 1.5 s",
+              lightAtStandby.level);
+        lightCheckPending = true;
+        holdAwakeForRefresh();
+        const LightState before = lightAtStandby;
+        QTimer::singleShot(1500, this, [this, before, how] {
+            lightCheckPending = false;
+            if (!asleep && !quitting) {
+                if (!relight(before, how))
+                    qInfo("kobalt-pb: frontlight on again by itself");
+                noteLight();
+            }
+            releaseAwakeForRefresh();
+        });
+    }
     if (held) {
         // The plugin left the panel as the firmware had it: paint everything now.
         updateKeepAwake();
@@ -568,6 +619,14 @@ void Host::primeSleepScreen() {
 // burst and the refresh ran 3 s after it, not 0.3 s (the log, beta.5 to beta.9: 614 of 660
 // refreshes 2.5 s or more after the key). Only the property, when true, is a turn now; any
 // other paint just restarts the countdown it finds.
+// A turn within a second of the previous one waits 0.6 s instead, restarted by the next turn, so
+// that quick turns (a held button repeats every 0.5 s) compose nothing in between. Up to 0.14.1
+// that wait was 3 s, which put the reload 3.3 to 3.6 s after the last turn of a burst: of the
+// 317 standbys in the log of 2026-10-29 to 11-29, none came within 1.75 s of a page turn but
+// one, and 2 to 5 s after it is where they are densest, so the 3 s refresh ran just when a reader
+// who has stopped turning reaches for the power button (2026-11-29: reload requested 224 ms
+// before the lock, the device half asleep for five minutes). At 0.6 s the request goes out about
+// a second after the last turn.
 void Host::scheduleSleepRefresh(bool turn) {
     if (asleep || quitting || composingSleepImage || currentWidget() != controller.window())
         return;
@@ -580,11 +639,80 @@ void Host::scheduleSleepRefresh(bool turn) {
         return;
     }
     // A turn within a second of the previous one is browsing: composing (tens of ms even with
-    // the cached cover) would slow the next turn, so the refresh waits for the burst to end.
+    // the cached cover) would slow the next turn, so the refresh waits a little longer for the
+    // next one, but not into the seconds in which a lock is likely.
     const bool burst = lastPageTurn.isValid() && lastPageTurn.elapsed() < 1000;
     lastPageTurn.start();
     sleepRefreshTurn = true;
-    sleepRefreshTimer.start(burst ? 3000 : 300);
+    sleepRefreshTimer.start(burst ? 600 : 300);
+    // A read of shared memory. A page was just turned, so the device is not locked.
+    if (keyLocked())
+        keyLockSeenWhileReading();
+    if (reloadTestIntervalMs > 0) {
+        reloadTestClock.start();
+        if (!reloadTestTimer.isActive())
+            reloadTestTimer.start(reloadTestIntervalMs);
+    }
+}
+
+void Host::noteLight() {
+    if (asleep || quitting || lightCheckPending || powerOffWakeHold)
+        return;
+    lightAwake = lightState();
+}
+
+QByteArray Host::firmwareState() {
+    return QByteArray("key lock ") + (keyLocked() ? "set" : "clear") + ", foreground task " +
+           QByteArray::number(foregroundTask()) + " (this task " + QByteArray::number(GetCurrentTask()) +
+           ", task manager " + QByteArray::number(taskManagerTask()) + "), sleep mode " +
+           QByteArray::number(GetSleepmode()) + ", frontlight " + (frontlightEnabled() ? "on" : "off") + " at " +
+           QByteArray::number(frontlightLevel()) + ", charging " + QByteArray::number(IsCharging()) + ", usb " +
+           QByteArray::number(IsUSBconnected());
+}
+
+// A synced line every 30 s of awake time, to tell a hung task from a lost log tail. A device in
+// standby is suspended and counts none, so a standby normally leaves a few of these lines at
+// most (the minute or two before the firmware suspends, a wake by the firmware's timers); one
+// every 30 s by the clock is a device that is not suspending. The longest such run of an
+// ordinary standby in the log of 2026-10-29 to 11-29 was nine lines; the two standbys that left
+// the device half asleep ran on for 10 (until the wake) and 89.
+void Host::logHeartbeat() {
+    if (!asleep) {
+        qInfo("kobalt-pb: alive");
+        return;
+    }
+    const qint64 byClock = (QDateTime::currentMSecsSinceEpoch() - standbyBeganMs) / 1000;
+    const qint64 awake = standbyAwake.elapsed() / 1000;
+    qInfo("kobalt-pb: alive (asleep) for %lld s, awake for %lld s of them; %s", static_cast<long long>(byClock),
+          static_cast<long long>(awake), firmwareState().constData());
+    if (!notSuspendedReported && !powerOffWakeHold && awake >= 300 && byClock - awake < 15) {
+        notSuspendedReported = true;
+        qWarning("kobalt-pb: standby without a suspend for %lld s (half asleep): %s", static_cast<long long>(awake),
+                 lockReloadStatus().constData());
+    }
+}
+
+void Host::readReloadTest() {
+    QFile file(QCoreApplication::applicationDirPath() + QStringLiteral("/lock-reload-test"));
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    // Letters, digits and spaces only: a file written from Windows may be UTF-16 or carry a mark.
+    QByteArray text;
+    for (const char c : file.readAll())
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            text += c;
+        else if (c == ' ' || c == '\r' || c == '\n' || c == '\t')
+            text += ' ';
+    const QList<QByteArray> words = text.simplified().split(' ');
+    const bool shell = !words.isEmpty() && words[0] == "shell";
+    const int interval = words.size() > 1 ? words[1].toInt() : 0;
+    const int duration = words.size() > 2 ? words[2].toInt() : 0;
+    reloadTestIntervalMs = interval > 0 ? qBound(50, interval, 5000) : 300;
+    reloadTestDurationMs = duration > 0 ? qBound(1000, duration, 60000) : 8000;
+    setLockReloadThroughShell(shell);
+    qWarning("kobalt-pb: TEST of the lock race (lock-reload-test): reload requests %s, repeated every %d ms for %d ms "
+             "after each page turn",
+             shell ? "through the shell" : "direct", reloadTestIntervalMs, reloadTestDurationMs);
 }
 
 void Host::holdAwakeForRefresh() {
@@ -608,6 +736,7 @@ void Host::refreshSleepScreen(const char *reason) {
         return;
     }
     updateBookPrivacy();
+    noteLight();
     // The built-in sleep screen: the reader composes nothing for it (captureSleepScreen), and
     // the firmware's own picture is put back instead of Kobalt's last one staying on disk. A
     // hidden book gets Kobalt's private screen instead, as on Kobo: the power-off file would
@@ -1003,6 +1132,8 @@ bool Host::eventFilter(QObject *object, QEvent *event) {
             }
         } else {
             inputSettle.start();
+            // After the release has been handled: the light panel and the edge swipe set the light.
+            QTimer::singleShot(0, this, &Host::noteLight);
         }
     }
     if (event->type() == QEvent::Paint && object->objectName() == "readingPage") {

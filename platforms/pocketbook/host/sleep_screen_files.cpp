@@ -12,7 +12,13 @@
 #include <QScreen>
 #include <QVector>
 #include <QCoreApplication>
+#include "firmware_power.h"
+#include "support/main_thread.h"
 #include <inkview.h>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <dirent.h>
 #include <mutex>
 #include <thread>
 
@@ -21,6 +27,21 @@ namespace {
 bool pendingReload = false;
 int reloadsInFlight = 0;
 const int reloadMarginMs = 1000;
+// The last reload request, for the log line of a standby: when it was made, how, and what became
+// of it. The outcome and its time are written by the request's worker thread.
+QElapsedTimer lastReloadRequest; // GUI thread only
+bool lastReloadDirect = true; // GUI thread only
+enum ReloadOutcome { ReloadWaiting, ReloadSent, ReloadHeldBack, ReloadFailed };
+std::atomic<int> lastReloadOutcome{ReloadWaiting};
+std::atomic<int> lastReloadMicros{0};
+bool directReload = true; // GUI thread only; the test file can choose the shell command
+// Set from EVT_BACKGROUND to the wake: a request still on its way to the task manager is dropped.
+std::atomic<bool> standbyBegun{false};
+// taskmgr.app's task (its process id), 0 until looked up, -1 when not found.
+std::atomic<int> taskManager{0};
+// The key lock flag holds a request back only while it means what it is taken for: cleared for
+// good when the flag reads set as a page is turned (keyLockSeenWhileReading).
+std::atomic<bool> keyLockTrusted{true};
 std::mutex writeMutex;
 QImage lastWritten; // GUI thread only
 int lastRotation = -1; // panel rotation lastWritten was turned by
@@ -449,26 +470,171 @@ void leaveFirmwareScreens(const QImage &cover, const char *when, bool filesOnly)
     qInfo("kobalt-pb: firmware screens restored (%s) in %lld ms", when, static_cast<long long>(clock.elapsed()));
 }
 
-void requestLockImageReload(const char *reason, std::function<void()> done) {
-    const QString command = lockReloadCommand();
+namespace {
+// A process's command line as `ps` prints it; empty when the process is gone.
+QByteArray commandLine(int pid) {
+    char path[32];
+    std::snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    FILE *file = std::fopen(path, "r");
+    if (!file)
+        return {};
+    char buffer[512];
+    const size_t size = std::fread(buffer, 1, sizeof buffer, file);
+    std::fclose(file);
+    QByteArray line(buffer, int(size));
+    line.replace('\0', ' ');
+    return line;
+}
+
+bool namesTaskManager(const QByteArray &line) {
+    return line.contains("taskmgr.app") && !line.contains("visualizer");
+}
+
+// The process the shell command picks: the first one `ps` lists whose command line names
+// taskmgr.app and not its visualizer. A task's id is its process id (SendEventTo is what
+// `iv2sh SendEventTo <pid>` calls).
+int findTaskManager() {
+    DIR *proc = opendir("/proc");
+    if (!proc)
+        return -1;
+    int found = -1;
+    while (const dirent *entry = readdir(proc)) {
+        char *end = nullptr;
+        const long pid = std::strtol(entry->d_name, &end, 10);
+        if (pid <= 0 || *end || (found > 0 && pid > found))
+            continue;
+        if (namesTaskManager(commandLine(int(pid))))
+            found = int(pid);
+    }
+    closedir(proc);
+    return found;
+}
+
+void reloadSettled(const std::function<void()> &done) {
+    QTimer::singleShot(reloadMarginMs, QCoreApplication::instance(), [done] {
+        --reloadsInFlight;
+        if (done)
+            done();
+    });
+}
+
+// The request as up to 0.14.1, and as the KOReader plugins make it: a shell finds the task
+// manager with `ps` and runs the firmware's iv2sh, a second inkview program, to send the event.
+// About 250 ms from the request to the event, which is the window a lock could fall into.
+void reloadThroughShell(const QString &why, std::function<void()> done) {
     auto *process = new QProcess(QCoreApplication::instance());
     auto *clock = new QElapsedTimer;
     clock->start();
-    const QString why = QString::fromLatin1(reason);
-    ++reloadsInFlight;
     QObject::connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), process,
                      [process, clock, why, done](int code, QProcess::ExitStatus) {
-                         qInfo("kobalt-pb: lock image reload (%s) done in %lld ms, exit %d", qPrintable(why),
-                               static_cast<long long>(clock->elapsed()), code);
+                         qInfo("kobalt-pb: lock image reload (%s) done in %lld ms, exit %d%s", qPrintable(why),
+                               static_cast<long long>(clock->elapsed()), code,
+                               standbyBegun.load() ? ", after the standby had begun" : "");
+                         lastReloadMicros = int(clock->nsecsElapsed() / 1000);
+                         lastReloadOutcome = code == 0 ? ReloadSent : ReloadFailed;
                          delete clock;
                          process->deleteLater();
-                         QTimer::singleShot(reloadMarginMs, QCoreApplication::instance(), [done] {
-                             --reloadsInFlight;
-                             if (done)
-                                 done();
-                         });
+                         reloadSettled(done);
                      });
-    process->start("/bin/sh", {"-c", command});
+    process->start("/bin/sh", {"-c", lockReloadCommand()});
+}
+}
+
+void setLockReloadThroughShell(bool shell) {
+    directReload = !shell;
+}
+
+void keyLockSeenWhileReading() {
+    if (keyLockTrusted.exchange(false))
+        qWarning("kobalt-pb: the key lock flag reads set while a page is turned: not used to hold reloads back");
+}
+
+void lockReloadsStandby(bool begun) {
+    standbyBegun = begun;
+}
+
+int taskManagerTask() {
+    return taskManager.load();
+}
+
+QByteArray lockReloadStatus() {
+    if (!lastReloadRequest.isValid())
+        return "no lock image reload requested yet";
+    QByteArray text = "last lock image reload requested " + QByteArray::number(lastReloadRequest.elapsed()) +
+                      " ms ago, " + (lastReloadDirect ? "direct" : "through the shell") + ", ";
+    const QByteArray after = QByteArray::number(lastReloadMicros.load() / 1000.0, 'f', 1) + " ms";
+    switch (lastReloadOutcome.load()) {
+    case ReloadSent: text += "sent after " + after; break;
+    case ReloadHeldBack: text += "held back after " + after; break;
+    case ReloadFailed: text += "failed after " + after; break;
+    default: text += "not sent yet"; break;
+    }
+    return text;
+}
+
+void requestLockImageReload(const char *reason, std::function<void()> done) {
+    const QString why = QString::fromLatin1(reason);
+    ++reloadsInFlight;
+    lastReloadRequest.start();
+    lastReloadDirect = directReload;
+    lastReloadOutcome = ReloadWaiting;
+    lastReloadMicros = 0;
     qInfo("kobalt-pb: lock image reload requested (%s)", reason);
+    if (!directReload) {
+        reloadThroughShell(why, std::move(done));
+        return;
+    }
+    // The event straight from this process: inkview's SendEventTo is a request to the firmware's
+    // monitor, where the shell command took 250 ms and started a second inkview task on the way.
+    // A lock is asked for by this process too (libinkview maps the short power press to its lock
+    // action inside the foreground task's event loop and sends the task manager the request), so
+    // an event sent before the press reaches the task manager before the lock, and one that would
+    // follow the lock is held back: not sent once the standby has begun or the firmware's key lock
+    // flag is set. On a worker thread, since the request waits for the monitor's answer; that
+    // leaves the time between the check and the request, microseconds, for a press to slip into.
+    std::thread([why, done = std::move(done)] {
+        QElapsedTimer clock;
+        clock.start();
+        int task = taskManager.load();
+        if (task <= 0 || !namesTaskManager(commandLine(task))) {
+            task = findTaskManager();
+            taskManager = task;
+        }
+        const bool locked = keyLockTrusted.load() && keyLocked();
+        const bool standby = standbyBegun.load();
+        int sent = -1;
+        if (task > 0 && !locked && !standby) {
+            mainthread::blocking("lock-image-reload");
+            sent = SendEventTo(task, EVT_CONFIGCHANGED, 0, 0);
+        }
+        const qint64 micros = clock.nsecsElapsed() / 1000;
+        lastReloadMicros = int(micros);
+        lastReloadOutcome = sent == 1 ? ReloadSent : (sent < 0 && task > 0 ? ReloadHeldBack : ReloadFailed);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [why, done, task, standby, sent, micros] {
+            if (sent == 1) {
+                qInfo("kobalt-pb: lock image reload (%s) sent to the task manager (task %d) in %.1f ms%s",
+                      qPrintable(why), task, micros / 1000.0,
+                      standbyBegun.load() ? ", and a standby has begun since" : "");
+                reloadSettled(done);
+                return;
+            }
+            if (task > 0 && sent < 0) {
+                // Nothing reached the task manager: the image on disk waits for the next turn.
+                qInfo("kobalt-pb: lock image reload (%s) held back: %s", qPrintable(why),
+                      standby ? "the standby had begun" : "the key lock is set");
+                pendingReload = true;
+                --reloadsInFlight;
+                if (done)
+                    done();
+                return;
+            }
+            qWarning("kobalt-pb: lock image reload (%s) not sent directly (task %d, result %d, %.1f ms): "
+                     "through the shell instead",
+                     qPrintable(why), task, sent, micros / 1000.0);
+            lastReloadDirect = false;
+            lastReloadOutcome = ReloadWaiting;
+            reloadThroughShell(why, done);
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 }

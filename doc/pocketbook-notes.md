@@ -341,7 +341,8 @@ default 4 since 2026-10-29, 3 before: at 450 ms pacing the controller absorbed t
 wipe's strips when the next page was blitted under them (tearing when turning quickly). The
 sleep-image composition after a turn cost 140-165 ms on the GUI thread, mostly scaling the cover:
 Kobalt patch 7 caches the scaled cover, and a turn within a second of the previous one postpones
-the refresh to 3 s after the burst ends.
+the refresh to 3 s after the burst ends (0.6 s since 2026-11-29: the 3 s refresh met the lock, see
+"A lock that meets the lock-image reload").
 Host: full-screen host window (Kobalt's font setup creates a hidden window first); page keys
 forwarded (reader handles them only as the active modal widget); power/Menu → centre tap;
 sleep screen: Kobalt's sleep image (cover or page, progress, battery) written as the firmware's
@@ -1319,7 +1320,9 @@ image when the firmware changed screens.
   button). The wake's own repaints do not count. Until then a lock shows the image of the last
   refresh before the standby, the same page.
 
-Residual: a lock or a plug within about 1.5 s of a page turn can still meet the reload.
+Residual: a lock or a plug within about 1.5 s of a page turn can still meet the reload. And a
+turn within a second of the previous one still waited 3 s for its refresh, which is how the lock of
+2026-11-29 met one ("A lock that meets the lock-image reload").
 
 ### Every automatic KOSync sync turns Wi-Fi on (2026-11-15)
 
@@ -1772,3 +1775,162 @@ First run on the device (2026-11-29): the `0.14.0` build was installed over USB.
 through the new launcher, Manage updates is in Settings > About, and a check answers that there
 is nothing newer. The download, the unpacking and the launcher's swap had not run on the device
 when `0.14.1` was released; that release is their first run.
+
+## A lock that meets the lock-image reload (2026-11-29, not tried on the device yet)
+
+Diego, with the 0.14.0 test build: standby, the power LED stayed on, the wake took several
+presses and the light was off afterwards. Not the update: the race of 2026-11-15 again, through a
+door that fix left open.
+
+### What the log says
+
+`kobalt.log` of 2026-10-29 to 11-29, beta 4 to beta 11: 317 standbys with a sleep sequence, 18
+with the warning *standby while a lock image reload is in flight*.
+
+- Two left the device half asleep since the page-turn tuning of 11-01: 11-14 22:52 (reload
+  requested 268 ms before EVT_BACKGROUND, the heartbeat every 30 s for 44 minutes) and 11-29
+  17:41 (224 ms before, ten heartbeats, a wake after five minutes with the light off). In both
+  the shell's reload took 1154 and 1155 ms, where its median is 244 ms.
+- Warnings with the request 500 ms or more before the standby (the reload was over) or about
+  40 ms before it (beta 5, the event reached the task manager some 200 ms into the standby) did
+  not keep the device awake.
+- On 11-29 the reload was the burst rule's: two page-button turns 0.8 s apart, the first turn's
+  refresh after 0.3 s, the second turn's after 3 s (3.3 s with the countdown a later paint
+  restarts), the lock 224 ms after its request.
+- When locks come. Seconds from the last page turn to EVT_BACKGROUND, all 317 standbys: one
+  within 1.75 s (at 0.25 to 0.5 s), then 27 between 1.75 and 5 s, at one to four per quarter
+  second, and the rest later. A reload that is over 1.5 s after the last turn never met a lock in
+  this log; 2 to 5 s after it is where a lock is most likely.
+- What each rule for a turn within a second of the previous one would have done, replayed over
+  the turns (wipes and page keys) and locks of the log, with the measured 0.41 s from the
+  refresh to the request and 0.25 s for the shell's reload:
+
+  | Refresh after a burst turn | Stale lock image | Reload in flight at the lock |
+  | --- | --- | --- |
+  | 3 s (up to 0.14.1) | 11 | 3 |
+  | none until the next single turn | 191 | 0 |
+  | 0.3 s, 0.5 s, 0.6 s, 0.8 s or 1 s | 1 | 0 |
+  | 1.5 s | 3 | 1 |
+  | 2 s | 7 | 4 |
+  | 5 s | 23 | 2 |
+  | 10 s | 39 | 0 |
+
+  The log holds the page-turn tests of early November, so bursts are over-represented: of the
+  23 standbys since 11-16, "none until the next single turn" leaves 7 stale and the short waits
+  none. Waiting for the next turn or the wake is the worst of them: a reader who flips two pages
+  and locks would see the page from before the flips.
+- The heartbeat alone does not tell a half-asleep device. An ordinary standby leaves up to nine
+  `alive (asleep)` lines 30 s apart (the device takes a minute or two to suspend, sometimes
+  four); the two bad ones ran to 10, cut short by the wake, and 89.
+- A held page button repeats every 0.5 s (median of 276 repeats), and quick flips are 0.4 to
+  1 s apart, more than half of them under 0.6 s.
+
+### What libinkview says
+
+Read from the device's `libinkview.so` (6.11, the disassembly on the build host):
+
+- Only the foreground task puts the device to sleep. `iv_process_event_loop_ex` calls
+  `GoSleep()` when the foreground task word of the shared state (`*(ivmpc)+0x28`, valid with the
+  mark 0x544d at +0x3c) is this task's own id, sleep mode is on and no update is running; deep
+  when `get_keylock()` is set. A task in the background only waits for events. So a device that
+  stays awake behind the lock screen is one whose foreground task is not calling `GoSleep()`:
+  the task manager held up, or the foreground word naming something else.
+- The lock is asked for by the reader's own process. No power key event ever reaches the app
+  (none in the log); libinkview's loop maps the short press (`iv_shortpower_action`) to
+  `global_key_action`, which sends the task manager `REQ_KEYLOCK` (`SendGlobalRequest(65)`).
+  The app first hears of it at EVT_BACKGROUND, after the lock screen is drawn.
+- `SendEventTo(task, type, par1, par2)` is one request to the monitor (`MSG_TASK_SENDEVENT`),
+  under a mutex, callable from any thread. A task's id is its process group, which is why
+  `iv2sh SendEventTo <pid>` works with the pid `ps` prints.
+- `get_keylock()`, `GetFrontlightEnabled()`, `GetFrontlightState()` and `IsCharging()` read the
+  shared state and ask nobody.
+
+Not known, the task manager not being readable from an app: what exactly goes wrong. The reload
+through the shell took 250 ms and started `iv2sh`, a second inkview program, on the way; the
+1.15 s of both bad reloads looks like a one-second timeout inside it. The boot logo tool, the
+same `iv2sh`, left the PC Link prompt unresponsive as the event did (`leaveFirmwareScreens`).
+Either the event or the second task arriving in the middle of the lock would fit.
+
+### What changed
+
+- A turn within a second of the previous one refreshes 0.6 s after it, not 3 s
+  (`Host::scheduleSleepRefresh`). The next turn restarts the wait, so a held button and quick
+  flips compose nothing in between; turns 0.6 to 1 s apart do, as the first turn of a burst
+  always did. The request goes out about a second after the last turn.
+- The reload is asked for from the reader's own process (`requestLockImageReload`):
+  `SendEventTo(taskmgr, EVT_CONFIGCHANGED)` on a worker thread, the task manager found in
+  `/proc` by the shell command's own rule (the first process naming `taskmgr.app`, not its
+  visualizer) and kept. No shell, no `ps`, no `iv2sh`. Since the lock request leaves from this
+  same process, an event sent before the press is ahead of the lock in the task manager's
+  queue. One that would follow the lock is not sent: once EVT_BACKGROUND has arrived or the
+  key lock flag is set the request is held back and the reload left for the first turn after
+  the wake, as for a write made at the standby. The shell command remains as the fallback when
+  the direct request fails, logged as `not sent directly`. The key lock flag is read off the
+  library, not seen on the device: should it read set while a page is being turned, it is not
+  that flag, and it holds nothing back from then on (`the key lock flag reads set while a page
+  is turned`, once), or no reload would ever go out.
+- The request waits for the monitor's answer, hence the worker thread: the page turn waits for
+  nothing. What that costs is the few microseconds between the check and the request, in which
+  a press handled by the GUI thread would put the event right behind the lock.
+- The light after a wake. The host keeps the light as it stood while awake (after each
+  refresh, after each touch) and, at a wake that finds it off although it was on, looks again
+  1.5 s later and switches it on (`relight`, the schedule put back as `restoreStandbyLight`
+  does). The firmware lights the panel itself at an ordinary resume, so this does nothing then.
+- The log. One line at every standby: `standby: last page turn N ms ago, last lock image
+  reload requested N ms ago, direct, sent after N ms; key lock set|clear, foreground task N
+  (this task N, task manager N), sleep mode, frontlight, charging, usb`. The heartbeat of a
+  device in standby carries the same state with `asleep for N s, awake for N s of them` (by
+  the clock, and by this process's own time, which a suspended device does not count), and
+  says once `standby without a suspend for N s (half asleep)` when five minutes of a standby
+  passed awake. The wake line has the two times and the state too. Each reload logs
+  `sent to the task manager (task N) in N ms`, or `held back`.
+- A test file. `applications/kobalt/lock-reload-test`, read at start, repeats the reload
+  request from every page turn, every 300 ms for 8 s, so that a lock pressed in that time is
+  sure to meet one. It holds `direct` or `shell` (the request as up to 0.14.1), then optionally
+  the interval and the duration in ms. The start logs `TEST of the lock race`. To be removed
+  from the device after the test, and from the code once the question is settled.
+
+Built on the build host in copies of the release build's tree and build directory
+(`~/build/kobalt-standby-work`, as the updater was), from `667358bb` plus this change, as
+`0.14.2`. It goes out as a pre-release, `pocketbook-v0.14.2`, tagged on the feature branch with
+`pocketbook` left where it is: a device set to Nightly (Settings > About > Manage updates) is
+offered it, one on Beta is not, so the fix is tried from the device and the Nightly channel has
+its first run. If it holds, the pre-release mark comes off and `pocketbook` moves to the tag's
+commit; if not, the release branch never carried it. `platforms/checks/source-checks.cmake` reports the same three
+`AllowBlocking` reasons of `host.cpp` as before, nothing new. The binary's new firmware symbols
+(`get_keylock`, `SendEventTo`, `IsCharging`) are in the device's library. Not formatted with
+clang-format (none on this machine or the build host). The native tests and `ctest -L
+pocketbook` were not run: nothing they build changed.
+
+### To try on the Era Lite
+
+0. The update itself. Channel Nightly, Check for updates now: `0.14.2` is offered, downloaded
+   and installed at the next open, as `0.14.1` was.
+1. Ordinary reading. After a single turn and after two quick turns, lock two seconds or more
+   later: the lock screen shows the page being read. The log has `sent to the task manager` for
+   each refresh and no `through the shell instead`; the standby line gives the key lock flag
+   and the foreground task of a healthy standby, which is the baseline for everything below.
+2. The race with the new request. `lock-reload-test` containing `direct`; open a book, turn a
+   page, press the power button two or three seconds later; check that the LED goes out as
+   after any standby, that one press wakes and that the light is on. Five to ten times.
+3. The race with the old request, to see that the test reproduces the fault at all: the file
+   containing `shell`, the same steps. A half-asleep device is the expected result here (it had
+   to be powered off once, on 11-14). The heartbeat lines then show its state, and the wake
+   shows whether the light is put back. Delete the file afterwards.
+
+### Open
+
+- Getting a half-asleep device out of that state from inside the app. Nothing was tried: the
+  state is not known yet. If the third test shows a foreground task that is not the task
+  manager, or a key lock that is clear, that says what to try (`SendGlobalRequest(REQ_KEYLOCK)`
+  again, `ForcingSleep()`), on a device where the state can now be produced at will.
+- Whether the key lock flag is already set when a request could still slip in between the
+  press and EVT_BACKGROUND. The standby line shows the flag as EVT_BACKGROUND finds it.
+- How long the direct request takes on the device, and whether a second of margin after it is
+  still the right time to hold the device awake.
+- The other moments a reload is asked for stay as they were: 0.3 s after a paint that is not a
+  turn (a menu closing, a jump), 2 s after a sleep image that was not ready (three times since
+  11-16; the one looked at followed a KOsync jump and came 2.7 s before a lock), at the switch
+  to the built-in sleep screen, and the detached shell command at a book's close.
+- A cable plugged within a second of a page turn (the residual of 2026-11-15) meets a request
+  of a millisecond now instead of a quarter second, but nothing holds one back for a plug.

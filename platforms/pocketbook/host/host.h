@@ -1,6 +1,7 @@
 #pragma once
 #include "platforms/standalone/reader.h"
 #include "reading/sleep_screen.h"
+#include "firmware_power.h"
 #include <QStackedWidget>
 #include <QElapsedTimer>
 #include <QHash>
@@ -99,6 +100,33 @@ public:
     // is drawn by then), so that the wake the firmware's timed power-off causes stays dark; a
     // wake by a press switches it on again.
     bool standbyLightOff = false;
+    // The light as last seen while awake (after a turn's refresh, after a touch) and as it was
+    // kept at the standby: the lock switches the light off before the app hears of the standby
+    // and the wake switches it on again, except after a standby that went wrong (a lock that met
+    // the task manager's reload of the lock image), which woke with the light off. A wake that
+    // finds the light off although it was on looks again 1.5 s later and switches it on.
+    LightState lightAwake, lightAtStandby;
+    bool lightCheckPending = false;
+    void noteLight();
+    // When the standby began, by the clock and by this process's awake time (a suspended device
+    // counts none): the heartbeat of a device that is asleep reports both, and says so once when
+    // five minutes of a standby have passed without a suspend.
+    qint64 standbyBeganMs = 0;
+    QElapsedTimer standbyAwake;
+    bool notSuspendedReported = false;
+    void logHeartbeat();
+    // The firmware's side of a standby for the log: key lock flag, foreground task, sleep mode,
+    // light, charger.
+    static QByteArray firmwareState();
+    // A test of the lock race, switched on by the file applications/kobalt/lock-reload-test
+    // (read once at start): from every page turn the reload request is repeated at an interval
+    // for some seconds, so that a lock pressed in that time is sure to meet one. The file holds
+    // `direct` or `shell` (the request as up to 0.14.1), then optionally the interval and the
+    // duration in ms (300 and 8000).
+    int reloadTestIntervalMs = 0, reloadTestDurationMs = 0;
+    QTimer reloadTestTimer;
+    QElapsedTimer reloadTestClock;
+    void readReloadTest();
     // A wake the firmware's timed power-off is about to follow (quietForeground): the task
     // stays asleep, the panel and the light untouched, until the power-off's EVT_BACKGROUND;
     // a press or the fallback timer wakes it for real instead.

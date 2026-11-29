@@ -218,4 +218,51 @@ bool restoreStandbyLight(const char *why) {
     qInfo("kobalt-pb: frontlight back on at %d (%s)", level, why);
     return true;
 }
+
+LightState lightState() {
+    LightState state;
+    state.known = true;
+    state.on = frontlightEnabled();
+    state.level = frontlightLevel();
+    state.scheduled = automaticBrightness();
+    return state;
+}
+
+bool relight(const LightState &before, const char *why) {
+    if (!before.known || !before.on || frontlightEnabled())
+        return false;
+    if (before.scheduled) {
+        // As restoreStandbyLight(): the flag on, and the schedule off and on so that the firmware
+        // applies its curve's value now.
+        setFrontlightEnabled(true);
+        if (hasAutomaticBrightness()) {
+            autoBrightness().setEnabled(0);
+            autoBrightness().setEnabled(1);
+        }
+        qWarning("kobalt-pb: frontlight was off after the wake (%s), on with the schedule before the standby: "
+                 "switched on again",
+                 why);
+        return true;
+    }
+    if (before.level <= 0)
+        return false;
+    applyFrontlight(before.level);
+    qWarning("kobalt-pb: frontlight was off after the wake (%s), on at %d before the standby: switched on again", why,
+             before.level);
+    return true;
+}
+
+bool keyLocked() {
+    return get_keylock() > 0;
+}
+
+int foregroundTask() {
+    static const int multitaskingMarkOffset = 0x3c, foregroundTaskOffset = 0x28, multitaskingMark = 0x544d;
+    const Symbols &s = symbols();
+    if (!s.mpctl || !*s.mpctl)
+        return -1;
+    if (*reinterpret_cast<const int *>(*s.mpctl + multitaskingMarkOffset) != multitaskingMark)
+        return -1;
+    return *reinterpret_cast<const int *>(*s.mpctl + foregroundTaskOffset);
+}
 }

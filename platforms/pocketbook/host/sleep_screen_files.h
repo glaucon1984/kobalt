@@ -54,14 +54,29 @@ void markCurrentBook(const QString &bookPath, const QString &title = {});
 // (the power-off image follows the same inputs, so it is current then too); otherwise `done(ok)`
 // runs on the GUI thread afterwards.
 bool writeLockImagesAsync(const QImage &image, const QImage &powerOff, std::function<void(bool)> done);
-// Asks taskmgr.app to reload the lock image now (background shell command, as the KOReader
-// standbycover plugin does). `done` runs on the GUI thread once the request has returned plus a
-// margin for taskmgr's own work. A lock (standby) that lands while taskmgr reloads leaves the
-// device half asleep, so the caller keeps the device awake until then: the firmware refuses a
-// lock while iv_sleepmode(0) holds.
+// Asks taskmgr.app to reload the lock image now: EVT_CONFIGCHANGED sent to its task from this
+// process (inkview's SendEventTo, on a worker thread). `done` runs on the GUI thread once the
+// request has returned plus a margin for taskmgr's own work. A lock (standby) that lands while
+// taskmgr reloads leaves the device half asleep, and nothing refuses a lock (iv_sleepmode(0)
+// does not), so the request is not sent once a standby has begun or the firmware's key lock flag
+// is set: the reload is then left pending (lockReloadPending). Should the direct request fail
+// (no task manager found, the monitor refusing), the shell command of the KOReader standbycover
+// plugin is run instead, as up to 0.14.1 (250 ms, a second inkview program on the way).
 void requestLockImageReload(const char *reason, std::function<void()> done = {});
 // True from a reload request until its `done` ran.
 bool lockImageReloadInFlight();
+// From EVT_BACKGROUND to the wake: requests on their way are dropped (see above).
+void lockReloadsStandby(bool begun);
+// The last request for the log: how long ago, direct or through the shell, sent or held back.
+QByteArray lockReloadStatus();
+// taskmgr.app's task id as the last request found it (0 before the first, -1 when not found).
+int taskManagerTask();
+// For the test file (Host): every request through the shell command, as up to 0.14.1.
+void setLockReloadThroughShell(bool shell);
+// The key lock flag was read set while the reader turned a page, so it is not the "device is
+// locked" flag it is taken for (read off libinkview, not seen on the device yet): from then on
+// it holds no request back, or the lock image would never be reloaded. Logged once.
+void keyLockSeenWhileReading();
 // The firmware's own lock screen again (the built-in sleep screen chosen): removes Kobalt's lock
 // bitmaps (the portrait file and a landscape one another app may have left), after which the
 // firmware draws its built-in picture; the caller asks taskmgr to reload. Returns false when
