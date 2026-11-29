@@ -1523,11 +1523,11 @@ Device backup before the update, with the 0.12.0 package:
 
 Tried on the Era Lite on 2026-11-23: it works. Released as 0.13.0.
 
-## Upstream develop 9f74370 merged for testing (2026-11-29, before beta 11)
+## Upstream develop 9f74370 merged (2026-11-29): it became the v1.0-beta.11 tag
 
 Upstream `develop` at `9f74370f` (159 commits past v1.0-beta.10, the manifest says
-`v1.0-beta.11`) merged into the port ahead of the beta 11 release, to keep working on it. Not
-committed and not released. What it brings: updates from inside the reader on Kobo and Android
+`v1.0-beta.11`) merged into the port ahead of the beta 11 release, to keep working on it. Upstream
+tagged this very commit as `v1.0-beta.11` later the same day, so the merge is the beta 11 merge. What it brings: updates from inside the reader on Kobo and Android
 (Settings > About > Manage updates), a new layout of the Kobo package and profile, lookups of a
 word inside a dictionary definition with a way back, a grid for My Words, a standard reading
 menu with the book's progress, a page-turn refresh strength, per-slot header and footer options
@@ -1586,5 +1586,189 @@ field shows the names with nothing between them. Nothing in `9f74370f` changes t
 EPUB reader still joins the names with a line break and `author()` returns the text as it is.
 The fork's change is back in the second build and stays.
 
-Updates from inside the reader are not on the PocketBook: the host supplies no update check, so
-Settings > About shows no Manage updates.
+Updates from inside the reader were not on the PocketBook with this merge: the host supplied no
+update check, so Settings > About showed no Manage updates. The next section adds them.
+
+## Updates from inside the reader (2026-11-29)
+
+Upstream's updater is two things: shared controls in the reader (Settings > About > Manage
+updates, the daily check, the offer) that appear when a host supplies
+`ReaderHostServices::checkForUpdate`, and a Kobo transaction behind them that is tied to Kobo's
+package layout and bootstrap. The PocketBook gets the first as it is and its own second, for
+this fork's own releases (`pocketbook-vX.Y.Z` on `glaucon1984/kobalt`; the `kobo-` releases of
+the same repository are skipped by their tag).
+
+Where the pieces are:
+
+- `platforms/pocketbook/update/` is plain Qt, so the native tests build it. `release.*` picks
+  the release, `transfer.*` downloads it, `stage.*` unpacks it, `updater.*` runs the three on a
+  worker thread: the page turn is sacred, and nothing of an update waits or writes on the GUI
+  thread.
+- `host/update_service.*` is the host's half: Wi-Fi through the firmware, keep-awake, the end of
+  a job at a standby or a USB plug, the progress card, and the launcher's news at the first page.
+- `device/kobalt.app`, the launcher, installs. A running binary cannot replace itself, and the
+  launcher runs before it on every start (every book is a new process here), so the swap, the
+  trial and the rollback are shell.
+
+The port's version. Until now only the release tag knew it. `platforms/pocketbook/VERSION`
+holds it, CMake compiles it in as
+`KOBALT_PB_VERSION` and writes it into the package as `kobalt/version`, and the installers and
+the launcher keep it on the device as `applications/kobalt/version`. It has to be raised with
+each release: a package is refused when its `kobalt/version` is not the version of the tag it
+was downloaded from, so a release built without raising it is not installed over and over, it
+fails with a message. The log's first line names both versions.
+
+The check. One request to GitHub's release list (`per_page=50`, newest first, no account, 60
+requests an hour per address), then the newest `pocketbook-v` release that is newer than the
+installed one, is not a draft and carries `kobalt-pb.zip` with the size and SHA-256 GitHub
+records for it. The channels of the shared sheet map onto GitHub's own flag: Beta (and Stable,
+once upstream shows it) takes published releases, Nightly also the ones marked pre-release,
+which is a way to try a build from the device before it is released. A manual check brings
+Wi-Fi up through `NetConnect` like KOSync's sign-in; the daily check never does (the reader
+asks only while Wi-Fi is connected). A version the launcher rolled back is not offered by the
+daily check again; a manual check offers it and says so.
+
+The package is a ZIP. The release's `kobalt-pb.tar.gz` would need a tar reader and a gzip
+stream on the device; the reader already has a ZIP reader with bounds and CRC checks
+(`src/publication/zip_resource.cpp`, the one Kobo's updater unpacks with). The `package` target
+now also writes `kobalt-pb.zip`, the same files as the tar.gz, and `remote-build-kobalt.sh`
+copies it back. A release carries it beside the tar.gz (decided 2026-11-29), or the updater does
+not see that release. What a release does differently from 0.13.0 on:
+
+1. Raise `platforms/pocketbook/VERSION` to the release's `X.Y.Z` in the release commit, before
+   the build.
+2. Build as before; `build/pocketbook/` then holds `kobalt-pb.tar.gz` and `kobalt-pb.zip` of the
+   same files.
+3. Run `kobalt-pocketbook-update-tests --package build/pocketbook/kobalt-pb.zip X.Y.Z`: it
+   unpacks the ZIP with the device's own code and fails when the updater would refuse it (a
+   `VERSION` that was not raised shows here).
+4. Upload three assets to `pocketbook-vX.Y.Z`: `kobalt-pb.tar.gz`, `kobalt-pb.zip` and
+   `install-kobalt.ps1`. The asset has to keep the name `kobalt-pb.zip`; the updater takes its
+   size and SHA-256 from GitHub's record of it, so nothing else has to be published.
+
+A release without the ZIP, and every release up to 0.13.0, is simply not offered.
+
+Download and staging, under `applications/kobalt/update/`:
+
+- `download/kobalt-pb-<version>-<digest>.zip.part`. HTTPS only, also after GitHub's redirect to
+  its storage host. A connection that drops keeps what arrived, and the next try asks for the
+  rest (`Range`); the whole file is then checked against the release's size and SHA-256, and a
+  file that fails is dropped. A server silent for 60 s ends the transfer.
+- `incoming/`, then `staged/` by one rename. Only `kobalt.app` and what is under `kobalt/` in
+  the package is taken (the icons and the USB installer are not the updater's to place), each
+  member with its CRC, synced. A package that names one of the user's folders (`profile`,
+  `dictionaries`, `fonts`, `plugins`, `plugin-data`, `screensaver`, `wallpapers`, `update`) or
+  the log is refused whole, as is one without a 32-bit ARM `kobalt-pb`, a `#!/bin/sh` launcher,
+  an asset manifest, or with another version than announced. `staged/ready` is written last.
+- Free space is asked for before the download (four times the package: the ZIP, what it unpacks
+  to, room to spare) and again before unpacking, from the sizes in the archive.
+
+What the launcher does at the next start, in this order:
+
+1. With `update/reverting`: finishes the rollback that was cut.
+2. With `update/applying` or `staged/ready`: the swap. Into `update/previous/` go a copy of the
+   launcher and of the files in `profile/config/` (not its folders: the dictionaries and caches
+   stay where they are), then `applying` is written, then every entry of `staged/` trades
+   places with the one in `applications/kobalt/` by two renames (the old one into `previous/`,
+   the new one in), then both copies of the launcher are replaced by rename, `trial` and
+   `result` are written and the markers go. The launcher then starts itself again, once, so
+   that a new launcher's environment is what the new binary gets.
+3. With `update/rollback`, a file put there over USB: the previous version comes back, without
+   touching the profile. This is the way out of a version that starts and misbehaves.
+4. With `update/trial` and a book: counts the start. The binary removes `trial` when the reader
+   has painted its first page (`firstPagePainted`, on a thread of its own). A version that
+   does not get there in two starts is taken out at the third: `previous/` goes back, the
+   profile's files with it (what the failed version left of them is moved to
+   `profile/config/backups/update-<version>/`, not deleted), `result` says `rolled-back` and
+   `skip` names the version. Starts without a book (the Apps icon) do not count.
+
+The storage is FAT, without atomic replacement of a folder, so the swap is made of single
+renames between marker files. A cut at any point leaves either the old install with the package
+still staged, or a marker that makes the next start finish the swap or the rollback before the
+binary runs; `tests/pocketbook_launcher.sh` cuts both in the middle. The whole script is inside
+functions with the call on its last line, so the shell has read all of it before it replaces
+its own file. `previous/` stays until the next update, for the rollback by hand: about the size
+of an install (108 MB with this package).
+
+The binary's side of the launcher's files: `main` reads `update/result` and `update/trial`
+before the event loop, and the service shows a notice on the first page, once, with the daily
+check waiting behind it. `result` is one of four lines: `updated` ("Kobalt was updated"),
+`rolled-back` (upstream's "The new reader could not start…", after a failed trial),
+`not-installed` (the swap itself could not finish; nothing ran, nothing of the profile moved)
+and `went-back` (the rollback by hand, which leaves the reading data as it is).
+
+After the download (decided 2026-11-29): once the package is staged the reader says so and
+closes the book by itself, four seconds later or at OK, the way the Home key closes it, as a
+Kobo restarts after its update. The swap is still the launcher's, at the next book open; it
+adds the copy of the profile's files, a few renames and a `sync` to that one start. A swap
+right at the close would need the launcher to run without the firmware starting it (the binary
+handing over to it, or a second process), next to a book the user may open in the same second;
+not attempted before the plain path has run on the device.
+
+Kept on purpose (decided 2026-11-29): `update/previous/` stays after the new version has shown
+its page, 108 MB, as the way back by hand. [Kobalt on PocketBook](pocketbook.md#going-back-to-the-previous-version)
+describes the three ways: the `rollback` file, copying the files of `previous/` back over USB,
+and a USB install of an older release. The port's version only has to grow from one release to
+the next. `0.14.0` was the build installed over USB on the Era Lite to try the updater, so the
+first release with it is `0.14.1`: a release has to be newer than what is installed to be
+offered.
+
+Firmware facts this follows:
+
+- The device light-sleeps seconds after the last touch: `Host::updateBusy` joins the keep-awake
+  reasons from the tap on Check until the answer, and through the download and the unpacking.
+- A standby and a USB plug both arrive as `EVT_BACKGROUND`, and PC Link takes the storage away:
+  `taskBackground()` ends the job first thing. The transfer notices within 100 ms, flushes the
+  part and stops; the card then offers Retry Download, which continues the part.
+- The firmware drops Wi-Fi about two minutes after a connection, so the install asks for the
+  network again before it starts.
+- The card is a `NoticeModal` on the reader window with one line that changes: at most every
+  five percent and every second and a half, since each change is a refresh. The page buttons
+  rest while it is up, and its closing starts `dialogClock`, so the next page paint flashes.
+
+A USB install removes `update/` (both installers): what was staged, kept or on trial belongs to
+the install it replaces, and a staged package older than the one just installed would
+otherwise be swapped in at the next start.
+
+Not in an update: the home screen's icon and name and the "Open with" entry, which are
+firmware files the USB installer writes. A release that changes them needs the installer.
+
+Checked off the device: `platform.pocketbook-update` (release choice, transfer against a host on
+the loopback interface with redirects, ranges, drops, silence and cancel, what staging accepts
+and refuses, the whole job on its worker) and `platform.pocketbook-launcher` (the real launcher
+against a folder: swap, trial, rollback with the profile, both cut in the middle, a package
+with a user folder, the rollback by hand, two updates in a row). The launcher test passes under
+dash, bash and BusyBox ash with BusyBox's own `mv`, `cp` and `rm`. The package of this build
+(`kobalt-pb.zip`, 57.5 MB) goes through the staging code on Linux with
+`kobalt-pocketbook-update-tests --package kobalt-pb.zip 0.14.0`, and is refused as `0.13.0`;
+see [PocketBook checks](validation/pocketbook.md).
+
+Built on the build host in copies of the merge build's tree and build directory
+(`~/build/kobalt-updater-work`), through `tools/build-kobalt-pb.sh` in the `pbqt-build`
+container, so that the merge build in `kobalt-blaze` kept its state. `QThread::create` is not in
+this Qt (it needs `std::future`), so the worker is a small `QThread` subclass.
+
+Not known until it runs on the Era Lite:
+
+- Whether the firmware's shell runs the launcher as the tests' shells do (`mv`, `cp -f`,
+  `rm -rf`, `head`, `tr -cd`, `sync`, `${path##*/}`; KOReader's launcher on the same device uses
+  the same commands, and replaces itself by running from a copy in `/tmp`).
+- Whether `exec "$0"` after a swap works for both ways the firmware starts the launcher
+  (`system/bin` for a book, `applications` for the Apps icon).
+- Whether Wi-Fi stays up through a download of 58 MB (the two-minute drop was seen on an idle
+  connection), and how long the download, the SHA-256 over the file and the unpacking of 108 MB
+  in 199 files take on the device's flash.
+- Whether the firmware's own automatic standby arrives in the middle of a long download.
+  Keep-awake holds off the light sleep, not the lock: a lock ends the job like any standby, and
+  the part is continued afterwards.
+- TLS to `api.github.com` and the asset host with the packaged CA bundle (the dictionary
+  downloads already reach GitHub's release assets with it).
+- How the card and the notices look on the panel, and whether the flash after they close is
+  enough to clear them.
+- Whether anything the firmware shows over the app during a download (its network dialog, the
+  low-battery notice) arrives as `EVT_BACKGROUND` and ends the job for nothing.
+
+First run on the device (2026-11-29): the `0.14.0` build was installed over USB. Books open
+through the new launcher, Manage updates is in Settings > About, and a check answers that there
+is nothing newer. The download, the unpacking and the launcher's swap had not run on the device
+when `0.14.1` was released; that release is their first run.

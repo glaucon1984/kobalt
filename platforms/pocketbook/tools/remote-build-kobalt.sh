@@ -21,4 +21,6 @@ ssh "$host" "cd ~/build/pbqt && docker run --rm -u \"\$(id -u):\$(id -g)\" -e HO
 [ "$what" = configure ] && exit 0
 mkdir -p build/pocketbook
 scp -q "$host:build/pbqt/kobalt-pb-build/kobalt-pb.tar.gz" build/pocketbook/kobalt-pb.tar.gz
-ls -la build/pocketbook/kobalt-pb.tar.gz
+# The same files as a ZIP, for the updater inside the reader (a release carries both).
+scp -q "$host:build/pbqt/kobalt-pb-build/kobalt-pb.zip" build/pocketbook/kobalt-pb.zip
+ls -la build/pocketbook/kobalt-pb.tar.gz build/pocketbook/kobalt-pb.zip

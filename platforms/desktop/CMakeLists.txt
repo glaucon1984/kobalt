@@ -841,6 +841,21 @@ if(BUILD_TESTING)
         nickel_reading_pace_cache nickel_save_trace nickel_account nickel_session_calls nickel_session_volume nickel_book_menu nickel_font_scale native_progress native_sync_network native_dialog_overlay native_lifecycle standby_input standby_diagnostics usb_removal page_transition_native page_animation)
     kobalt_regressions(engine epub_compatibility large_toc vertical_spacing source_index location_round_trip engine_contract text_sample page_estimate layout_interrupt spine_window chapter_slices chapter_parity fast_surfaces fast_shaping columns advanced_text paragraph_spacing beautifier alignment indentation page_layout vertical_writing mathml line_breaking
         css_class_index compiled_hyphenation fallback_styles svg_limits image_proportions figure_layout whitespace links search word_selection reader publisher_markup local_reader document_word_count document_cache alternate_layout)
+    # The PocketBook port's updater. Its plain-Qt half (platforms/pocketbook/update) is built
+    # here against a release host on the loopback interface; the launcher that swaps an update
+    # in runs against a folder that stands for the device's storage.
+    kobalt_regressions(platform pocketbook_update)
+    foreach(part release transfer stage updater)
+        target_sources(kobalt-pocketbook-update-tests PRIVATE
+            "${KOBALT_ROOT}/platforms/pocketbook/update/${part}.cpp" "${KOBALT_ROOT}/platforms/pocketbook/update/${part}.h")
+    endforeach()
+    target_include_directories(kobalt-pocketbook-update-tests PRIVATE "${KOBALT_ROOT}/platforms/pocketbook")
+    target_link_libraries(kobalt-pocketbook-update-tests PRIVATE Qt6::Network)
+    if(UNIX)
+        add_test(NAME platform.pocketbook-launcher COMMAND sh "${KOBALT_ROOT}/tests/pocketbook_launcher.sh"
+            "${KOBALT_ROOT}/platforms/pocketbook/device/kobalt.app" "${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+        set_tests_properties(platform.pocketbook-launcher PROPERTIES LABELS "platform;integration" TIMEOUT 120)
+    endif()
     kobalt_regressions(component ui acknowledgments kosync_ui)
     target_sources(kobalt-page-animation-tests PRIVATE "${KOBALT_ROOT}/platforms/kobo/display/page_animation.cpp")
     target_include_directories(kobalt-page-animation-tests PRIVATE "${KOBALT_ROOT}" "${source}")
@@ -886,6 +901,7 @@ if(BUILD_TESTING)
         "storage:^(model\\.(storage-assets|android-assets|profile-storage|legacy-profiles|record-writer|main-thread|save-wait|reading-history)|session\\.reading-book|lifecycle\\.(closeWaitsFor.*|closeWritesPositionBeforeNativeTime|closeWithoutWaitingForHost|slowCloseSave|sleepCancelsPendingExit|preSleepCloseAcknowledgedAfterWake|retryFailedSaveAfterWake|closeRetriesRequiredNativeSaves|closeWithUnusableSettings|sleepWritesPositionBeforeNativeTime|background.*|standaloneReadingHistory|revokedNativeDrainRetainsLocalSave|quitAfterFailedLocalSaveRetry|appearanceRetryCooldown|automaticUpdateOnOpen|recoveryNoticeAfterFirstPage|activityBatchesAndLowBattery)|desktop\\.(sameProcessReadersDoNotRecoverEachOther|standaloneHistorySourceKeys|desktopProfileReset)|platform\\.nickel-(event|reading)-save)$"
         "sleep:^(lifecycle\\.(sleep.*|readerStandbySetting|readerUsesSelectedSleepScreen|closedReaderDoesNotSaveSleepScreen|usb.*|persistedSleepScreen.*|homeSleepScreen.*|pageTurnsResumeWhenReaderIsShownAfterSleep|shutdownFinalSave.*|teardownRemovesApplicationFilter)|platform\\.(shutdown|sleep-persistence|kobo-power-screen|usb-removal|native-lifecycle)|desktop\\.(deviceEmulation|sleepRandomStatusSelection)|model\\.engine-activity)$"
         "diagnostics:^(model\\.(diagnostics|crash-reports)|desktop\\.(engineMonitor|engineMonitorSlowdown|engineMonitorReading|fastConsecutiveChapterJumps|diagnostics|storageDiagnostics|settingChangesLogged)|lifecycle\\.developmentStateReports|platform\\.standby-(input|diagnostics))$"
+        "pocketbook:^platform\\.pocketbook-.*$"
         "kobo:^(platform\\.(startup-recovery|native-startup-wait|screensaver-loader|native-dialog-overlay|nickel-.*)|lifecycle\\.nativeOpeningStatus|model\\.qt-compat)$"
         "settings:^(desktop\\.(settings.*|backgroundStyleSamplesYieldToReader|lightDarkModeShortcut|pluginListShowsStatuses|pluginSwitchAppliesNextBook|usePluginsOff|pluginDeleteData|pluginDataOnlyRow|pluginSection.*|themeChanges|themeApplyProgress|defaultIconTheme|zenToolbarIconStyle|prototypeThemeKeys)|lifecycle\\.(settingsTeardownReleasesConfirmation|settingsChoiceSheetReusesRows|settingsFontSheetReusesRows|interfaceFontSections|settingsChoiceFitsAfterResize|appearance.*|textPresetsWithoutOpeningWait|panelsAfterBackgroundWork|uneditedPanelTransitions|overflowClosesCurrentPanel|turnSkipsHiddenControls)|model\\.(appearance-settings|text-presets|style-sample-cache|preview-store)|component\\.(ui|acknowledgments)|ui\\.(openingCoverDisabled|regularIconWeight|connectedModalFooter|modalFitsCompletedContentsOnShow|modalListDividers|modalClosesOnBackdropOnly|choiceSheetListFillsCard|paletteSwitchKeepsSheetColors))$"
         "layout:^(engine\\..*|corpus\\..*|desktop\\.(columns|globalLayout|advancedText|verticalJustification|stylesheet)|model\\.layout-(cache|compatibility))$"

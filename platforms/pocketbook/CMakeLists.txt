@@ -34,6 +34,13 @@ add_subdirectory("${KOBALT_ROOT}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
 set(source "${KOBALT_ROOT}/src")
 file(READ "${KOBALT_ASSETS}/manifest.json" assets)
 string(JSON KOBALT_VERSION GET "${assets}" version)
+# The port's own version, the X.Y.Z of a "pocketbook-vX.Y.Z" release: what the updater compares
+# with the fork's releases (update/release.h). VERSION is raised with each release.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" KOBALT_PB_VERSION LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+if(NOT KOBALT_PB_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
+    message(FATAL_ERROR "platforms/pocketbook/VERSION must hold one X.Y.Z line, not \"${KOBALT_PB_VERSION}\"")
+endif()
 
 # The generated engine headers, the cache policy, the annotation storage default,
 # kobalt_shared_definitions and kobalt_notice_resources, as on the other platforms.
@@ -58,6 +65,7 @@ file(GLOB_RECURSE engine_adapter CONFIGURE_DEPENDS "${source}/engine/blaze/adapt
 list(APPEND shared ${engine_adapter})
 set(plugin "${CMAKE_CURRENT_SOURCE_DIR}/pbink")
 set(host "${CMAKE_CURRENT_SOURCE_DIR}/host")
+set(update "${CMAKE_CURRENT_SOURCE_DIR}/update")
 add_executable(kobalt-pb ${shared}
     "${KOBALT_ROOT}/platforms/standalone/reader.cpp" "${KOBALT_ROOT}/platforms/standalone/reader.h"
     # No firmware image decoder: the resource server serves a book's images as they are.
@@ -71,9 +79,13 @@ add_executable(kobalt-pb ${shared}
     "${host}/explorer_progress.cpp" "${host}/explorer_progress.h" "${host}/epub_cfi.cpp" "${host}/epub_cfi.h"
     "${host}/notes_mirror.cpp" "${host}/notes_mirror.h"
     "${host}/futex_compat.cpp" "${host}/firmware_power.cpp" "${host}/firmware_power.h"
+    # Updates from inside the reader: the host's half, and the plain-Qt half the native tests build.
+    "${host}/update_service.cpp" "${host}/update_service.h"
+    "${update}/release.cpp" "${update}/release.h" "${update}/transfer.cpp" "${update}/transfer.h"
+    "${update}/stage.cpp" "${update}/stage.h" "${update}/updater.cpp" "${update}/updater.h"
     "${plugin}/main.cpp" "${plugin}/pbinkintegration.cpp" "${plugin}/pbinkintegration.h"
     "${plugin}/pbinkscreen.cpp" "${plugin}/pbinkscreen.h" "${plugin}/pbinkevents.cpp" "${plugin}/pbinkevents.h")
-target_include_directories(kobalt-pb PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${host}" "${plugin}")
+target_include_directories(kobalt-pb PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" "${host}" "${plugin}")
 target_include_directories(kobalt-pb SYSTEM PRIVATE "${CRENGINE_SOURCE}/crengine/include" "${CRENGINE_BUILD}"
     "${prefix}/include" "${prefix}/include/harfbuzz" "${prefix}/include/freetype2" "${prefix}/include/fribidi"
     "${PB_SYSROOT}/usr/local/include"
@@ -85,6 +97,7 @@ target_include_directories(kobalt-pb SYSTEM PRIVATE "${CRENGINE_SOURCE}/crengine
 target_compile_options(kobalt-pb PRIVATE -Wall -Wextra -Wno-missing-field-initializers -mtune=cortex-a7
     "-iquote${KOBALT_ROOT}" "-iquote${source}")
 target_compile_definitions(kobalt-pb PRIVATE ${kobalt_shared_definitions} KOBALT_POCKETBOOK=1 QT_STATICPLUGIN
+    KOBALT_PB_VERSION="${KOBALT_PB_VERSION}"
     KOBALT_CONFIG_DIR="/mnt/ext1/applications/kobalt/profile"
     KOBALT_SYSTEM_FONT_DIRECTORY="/mnt/ext1/system/fonts")
 
@@ -127,8 +140,11 @@ target_link_libraries(kobalt-pb PRIVATE
 target_link_options(kobalt-pb PRIVATE
     "LINKER:--whole-archive,${prefix}/lib/libfreetype.a,--no-whole-archive")
 
-# Package: binary + runtime assets, ready to copy to applications/kobalt/ on the device.
+# Package: binary + runtime assets, ready to copy to applications/kobalt/ on the device. The
+# tar.gz is what the USB installers take; the ZIP holds the same files for the updater inside the
+# reader, which reads ZIP archives already (kobalt/version tells it which release the files are).
 set(package "${CMAKE_CURRENT_BINARY_DIR}/package")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/package-version" CONTENT "${KOBALT_PB_VERSION}\n")
 add_custom_target(package
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${package}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${package}/kobalt"
@@ -141,6 +157,9 @@ add_custom_target(package
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/tools/install-kobalt.ps1" "${package}/install-kobalt.ps1"
     # CA bundle for TLS (Mozilla's, fetched by the build host); the launcher points OpenSSL at it.
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PB_CACERT}" "${package}/kobalt/cacert.pem"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/package-version" "${package}/kobalt/version"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${package}" "${CMAKE_COMMAND}" -E tar czf "${CMAKE_CURRENT_BINARY_DIR}/kobalt-pb.tar.gz" -- kobalt kobalt.app icons install-kobalt.ps1
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${CMAKE_CURRENT_BINARY_DIR}/kobalt-pb.zip"
+    COMMAND "${CMAKE_COMMAND}" -E chdir "${package}" "${CMAKE_COMMAND}" -E tar cf "${CMAKE_CURRENT_BINARY_DIR}/kobalt-pb.zip" --format=zip -- kobalt kobalt.app icons install-kobalt.ps1
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS kobalt-pb ${KOBALT_ASSET_INPUTS} VERBATIM)

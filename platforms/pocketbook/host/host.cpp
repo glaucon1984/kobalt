@@ -8,6 +8,7 @@
 #include "sleep_screen_files.h"
 #include "firmware_power.h"
 #include "notes_mirror.h"
+#include "update_service.h"
 #include "support/main_thread.h"
 #include "storage/reader_storage.h"
 #include <QJsonObject>
@@ -56,7 +57,14 @@ QElapsedTimer Host::rotationClock;
 
 Host::Host(storage::Paths paths, EngineFontInputs fonts, QString placeholder)
     : controller(
-          paths, std::move(fonts), std::move(placeholder), [] { return readerServices(); }, &Host::rotateScreen) {
+          paths, std::move(fonts), std::move(placeholder),
+          [this] {
+              auto services = readerServices();
+              if (updates)
+                  updates->attach(services);
+              return services;
+          },
+          &Host::rotateScreen) {
     setObjectName("pocketbookHost");
     preferencesPath = paths.preferences();
     profileDirectory = paths.directory;
@@ -338,6 +346,9 @@ QImage Host::bootCapture() const {
 // open, invisibly): it saves progress and composes the sleep image, which the presentation
 // writes as the firmware's lock bitmap for the next standby.
 void Host::taskBackground() {
+    // A standby or a USB plug (PC Link takes the storage away): an update job ends where it is.
+    if (updates)
+        updates->suspend();
     if (powerOffWakeHold) {
         // The timed power-off's own background event: the task never woke, the images written
         // at the standby stand, and the firmware shows the power-off logo next. The light stays
@@ -714,7 +725,7 @@ void Host::usbEvent(int type) {
 
 void Host::updateKeepAwake() {
     keepAwake(openingBusy || downloadBusy || syncBusy || bootLogoBusy || inputBusy || powerOffWakeHold ||
-              notesBusy || sleepRefreshHolds > 0);
+              notesBusy || updateBusy || sleepRefreshHolds > 0);
 }
 
 // Asks the reader's engine for the page of each highlight of the open book and keeps the answers
@@ -1022,7 +1033,7 @@ bool Host::eventFilter(QObject *object, QEvent *event) {
         // key, so the user's button mapping (Settings → Controls → Hardware buttons) applies.
         auto *reader = controller.window();
         if (reader && currentWidget() == reader && reader->isEnabled() && !QApplication::activeModalWidget() &&
-            !qobject_cast<QLineEdit *>(QApplication::focusWidget())) {
+            !qobject_cast<QLineEdit *>(QApplication::focusWidget()) && !(updates && updates->dialogVisible())) {
             const int direction = readerServices().pageButtonDirection(key);
             if (direction) {
                 if (event->type() == QEvent::KeyPress) {

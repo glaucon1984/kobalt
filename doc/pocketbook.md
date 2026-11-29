@@ -58,8 +58,11 @@ page covers installing and using it. [Building](building.md#pocketbook) covers t
   with sidecar files beside the books. The plugin system is his too, merged here from
   [his branch](https://github.com/daveallie/kobalt/tree/feature/plugins) ahead of upstream.
 
-Not done: a proper PocketBook package format (installation is by copying files), landscape has
-had little testing, and the port has only been run on one device model.
+- Updates from inside the reader (Settings → About → Manage updates), from this fork's own
+  PocketBook releases; see [Updates](#updates). Not tried on a device yet.
+
+Not done: a proper PocketBook package format (the first installation is by copying files),
+landscape has had little testing, and the port has only been run on one device model.
 
 ## Install
 
@@ -114,7 +117,9 @@ had little testing, and the port has only been run on one device model.
 What the installer does, in case you prefer to do it by hand:
 
 - Puts the app in `applications/kobalt/` (binary `kobalt-pb`, `assets/`, the CA bundle
-  `cacert.pem`) and the launcher script `kobalt.app` in `applications/` and in `system/bin/`.
+  `cacert.pem`, the package's `version`) and the launcher script `kobalt.app` in
+  `applications/` and in `system/bin/`, and removes `applications/kobalt/update/`, where an
+  [update](#updates) from inside the reader keeps its download and the previous version.
   The firmware runs file handlers from `system/bin`, that is why the launcher is in both places.
   Kobalt's settings, bookmarks and dictionaries live in `applications/kobalt/profile/` and
   `applications/kobalt/dictionaries/`; those are kept across updates, as are the plugins in
@@ -130,7 +135,101 @@ What the installer does, in case you prefer to do it by hand:
   `kobalt.app` to `system/config/desktop/view.json` (copy kept as `view.json.before-kobalt`).
   This part is `platforms/pocketbook/tools/pocketbook-desktop.py`.
 
-Updating is the same command again; the profile and dictionaries are untouched.
+Updating is the same command again; the profile and dictionaries are untouched. A version that
+has the updater can also update itself, below.
+
+### Updates
+
+Kobalt can update itself over Wi-Fi from this fork's PocketBook releases. The version that
+brings this has to be installed over USB once, as above; the ones after it can come this way.
+
+- Check by hand: Settings → About → Manage updates… → Check for updates now. Kobalt turns Wi-Fi
+  on through the PocketBook, which may show its network dialog.
+- Check daily: Automatically check for updates → Daily, in the same sheet. Off by default. The
+  daily check runs when a book opens while Wi-Fi is already on, and never turns Wi-Fi on.
+- Update channel: Beta takes the published releases. Nightly also takes releases marked as
+  pre-release on GitHub, when there is one to try.
+- When a newer version is found, Kobalt names it and its size. Update Now downloads it (about
+  58 MB), checks it against the size and checksum GitHub records for the release, and unpacks
+  it. A card shows the progress; Cancel stops it.
+- When the download is unpacked, Kobalt says so and closes the book by itself (your place is
+  saved as at any close). The new version is put in place when you open a book again, which
+  takes a second or two longer than usual that once, and the first page says which version
+  this is.
+- Putting the device to sleep or plugging it into a computer stops a download. What arrived is
+  kept, and Retry Download, or the next check, continues from there.
+- If the new version does not get as far as showing a page in two attempts, the third opens
+  the book with the previous version again and says so. Your reading data is put back as it
+  was before the update. That version is then not offered by the daily check again; a check by
+  hand still offers it.
+- The previous version is kept on the device until the next update (about 110 MB), so that
+  you can go back to it yourself; see [Going back to the previous version](#going-back-to-the-previous-version).
+- An update needs about 230 MB free while it runs.
+- An update replaces Kobalt's program, fonts and other bundled files, and its launcher. It
+  leaves the profile, dictionaries, fonts of your own, plugins and sleep screen images alone.
+  The home-screen icon and the "Open with" entry are not part of it; a release that changes
+  those says so and needs the installer.
+- Installing over USB always works, also to go to an older version, and clears anything an
+  update left in `applications/kobalt/update/`.
+
+### Going back to the previous version
+
+An update from inside the reader keeps what it replaced in
+`applications/kobalt/update/previous/`, until the next update replaces it in turn:
+
+| In `update/previous/` | What it is |
+| --- | --- |
+| `kobalt-pb`, `cacert.pem`, `assets/`, `version` | The previous program and its bundled files, as they were in `applications/kobalt/`. `version` names it. |
+| `kobalt.app` | The previous launcher, as it was in `applications/` and `system/bin/`. |
+| `profile/` | A copy of the files of `applications/kobalt/profile/config/` (settings, the reading database, the KOsync account), taken at the moment of the update. Not its folders: dictionaries and caches were never moved. |
+
+Use this when the new version opens books but something in it is wrong. (When it does not get
+as far as a page, Kobalt goes back by itself at the third attempt.) There are three ways, from
+the least to the most work.
+
+**Let the launcher do it.** Connect the device over USB and create an empty file named
+`rollback` in `applications/kobalt/update/`, with your device's drive letter or mount point:
+
+```powershell
+New-Item -ItemType File L:\applications\kobalt\update\rollback
+```
+
+```sh
+: > /l/applications/kobalt/update/rollback
+```
+
+Eject and open a book. The launcher puts the previous program, bundled files and launcher back
+before the book opens, and the first page says so. `update/previous/` and the `rollback` file
+are gone afterwards. Your reading data stays as the newer version left it, so nothing you read
+since the update is lost. If the older version cannot read what the newer one saved, it starts
+with fresh settings and moves the newer files into
+`applications/kobalt/profile/config/backups/`, with a notice.
+
+**Copy the files yourself.** If the first way does not work (it depends on the launcher), do
+over USB what the launcher would have done:
+
+1. Copy `kobalt-pb`, `cacert.pem` and `version` from `update/previous/` into
+   `applications/kobalt/`, over the ones there.
+2. Delete `applications/kobalt/assets/` and copy `update/previous/assets/` in its place.
+3. Copy `update/previous/kobalt.app` to `applications/kobalt.app` and to
+   `system/bin/kobalt.app`, over the ones there.
+4. Delete `applications/kobalt/update/`, so that nothing of the update is left for the launcher
+   to act on.
+
+Reading data is not part of these steps. Only if the older version cannot work with it: copy
+the files in `applications/kobalt/profile/config/` (not its folders) somewhere safe, delete
+them there, and copy the files of `update/previous/profile/` in, before step 4. That brings back
+the settings, bookmarks and highlights of the moment of the update; what Kobalt saved since
+then is in the copy you made. The PocketBook's own record of your place in each book is not
+affected either way.
+
+**Install the older release over USB.** Any release's `kobalt-pb.tar.gz` installs with the
+[installer](#install), whatever is on the device, and removes `applications/kobalt/update/`.
+
+The older version will offer the newer one again when it checks for updates. A version it
+went back from by itself is not offered by the daily check, only by a check by hand; one you
+went back from yourself is offered by both, so switch the daily check off if you do not want
+to be asked.
 
 ### Uninstall
 
@@ -342,4 +441,9 @@ Network:
 
 - **Wi-Fi on demand**, since the firmware keeps it off until an app asks.
 - **Secure connections**: the firmware ships no certificates Kobalt can use, so the app carries
-  its own, which makes dictionary downloads and KOsync possible.
+  its own, which makes dictionary downloads, KOsync and updates possible.
+- **Updates from inside the reader.** On Kobo the updater replaces a package that a bootstrap
+  inside the firmware loads. A PocketBook app is a launcher script and a program on the user's
+  storage, so the program downloads and unpacks the new version, and the launcher, which runs
+  first on every start, swaps it in and puts the old one back if the new one does not show a
+  page.

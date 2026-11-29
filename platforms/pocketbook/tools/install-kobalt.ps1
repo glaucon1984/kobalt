@@ -92,6 +92,14 @@ try {
     $assets = Join-Path $app "assets"
     if (Test-Path $assets) { Remove-Item $assets -Recurse -Force }
     Copy-Item (Join-Path $tmp "kobalt\assets") $assets -Recurse
+    # The package's version, for the updater inside the reader. Whatever that updater had
+    # downloaded, staged, kept for a rollback or was trying out belongs to the install this one
+    # replaces.
+    if (Test-Path (Join-Path $tmp "kobalt\version")) {
+        Copy-Item (Join-Path $tmp "kobalt\version") (Join-Path $app "version") -Force
+    }
+    $update = Join-Path $app "update"
+    if (Test-Path $update) { Remove-Item $update -Recurse -Force }
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

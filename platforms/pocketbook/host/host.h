@@ -18,6 +18,7 @@ class ReaderOpeningView;
 
 namespace kobalt::pocketbook {
 class BootPage;
+class UpdateService;
 // Full-screen host: Kobalt's opening view while a book loads, then the reader window itself.
 // Closing the book (its own close, or the Home/Back key) quits the app, which returns the
 // PocketBook to its library.
@@ -75,6 +76,13 @@ public:
     // (the device light-sleeps within seconds of the last input and a suspended CPU runs no Qt
     // timers). Counted: the page-turn chain and the wake reload hold it independently.
     bool openingBusy = false, downloadBusy = false, syncBusy = false, bootLogoBusy = false;
+    // Updates from inside the reader (update_service.h), set by main: awake while a check or a
+    // download runs, and the reader window for the dialogs of the update.
+    UpdateService *updates = nullptr;
+    bool updateBusy = false;
+    QWidget *readerWidget() const {
+        return controller.window();
+    }
     int sleepRefreshHolds = 0;
     // The firmware suspends the CPU well under a second after a touch ends while the app allows
     // it, and Qt timers sleep with it: the light notice's hide timer (850 ms) never fired and

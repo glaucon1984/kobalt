@@ -2,6 +2,7 @@
 // drawn through inkview by the statically linked pbink platform plugin.
 #include "host.h"
 #include "firmware_power.h"
+#include "update_service.h"
 #include "assets/assets.h"
 #include "assets/bundled_fonts.h"
 #include "dictionaries/manager.h"
@@ -178,7 +179,20 @@ int main(int argc, char **argv) {
     // Ends after the last line of main(), on every way out of it.
     const LogWriterScope logging;
     qInstallMessageHandler(logHandler);
-    qInfo("kobalt-pb %s starting from %s", KOBALT_VERSION, qPrintable(base));
+    qInfo("kobalt-pb %s (PocketBook %s) starting from %s", KOBALT_VERSION, KOBALT_PB_VERSION, qPrintable(base));
+    // What the launcher did with an update before this start (update/stage.h): read now, before
+    // there is a page to turn, and shown with the first page.
+    const pocketbook::update::Layout updateLayout{base};
+    const auto launcherReport = pocketbook::update::takeLauncherReport(updateLayout);
+    const bool updateTrial = pocketbook::update::trialPending(updateLayout);
+    if (launcherReport.kind != pocketbook::update::LauncherReport::Kind::None || updateTrial)
+        qInfo("kobalt-pb: launcher: %s %s%s",
+              launcherReport.kind == pocketbook::update::LauncherReport::Kind::Updated        ? "updated to"
+              : launcherReport.kind == pocketbook::update::LauncherReport::Kind::RolledBack   ? "rolled back from"
+              : launcherReport.kind == pocketbook::update::LauncherReport::Kind::NotInstalled ? "could not install"
+              : launcherReport.kind == pocketbook::update::LauncherReport::Kind::WentBack     ? "went back from, as asked,"
+                                                                                              : "no news",
+              qPrintable(launcherReport.version), updateTrial ? ", on trial until a page is shown" : "");
     // Diagnostic entries carry the time since boot, which keeps counting through light sleep.
     // The process samples of the other hosts are left out: nothing reads them here.
     DiagnosticSystem diagnostics;
@@ -234,6 +248,7 @@ int main(int argc, char **argv) {
                           engineFontInputs(assets, QStringLiteral(KOBALT_SYSTEM_FONT_DIRECTORY), base + "/fonts"), // user fonts: applications/kobalt/fonts
                           placeholderFontFamily(assets, copies));
     host.setGeometry(app.primaryScreen()->geometry());
+    host.updates = new pocketbook::UpdateService(&host, base, launcherReport, updateTrial);
     if (argc > 1)
         host.startPath = QString::fromLocal8Bit(argv[1]);
     else

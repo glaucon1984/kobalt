@@ -27,6 +27,10 @@ cp "$tmp/kobalt/kobalt-pb" "$mnt/applications/kobalt/kobalt-pb"
 [ -f "$tmp/kobalt/cacert.pem" ] && cp "$tmp/kobalt/cacert.pem" "$mnt/applications/kobalt/cacert.pem"
 rm -rf "$mnt/applications/kobalt/assets"
 cp -r "$tmp/kobalt/assets" "$mnt/applications/kobalt/assets"
+# The package's version, for the updater inside the reader. Whatever that updater had downloaded,
+# staged, kept for a rollback or was trying out belongs to the install this one replaces.
+[ -f "$tmp/kobalt/version" ] && cp "$tmp/kobalt/version" "$mnt/applications/kobalt/version"
+rm -rf "$mnt/applications/kobalt/update"
 rm -rf "$tmp"
 cfg="$mnt/system/config/extensions.cfg"
 if [ -f "$cfg" ] && ! grep -q "kobalt.app" "$cfg"; then
