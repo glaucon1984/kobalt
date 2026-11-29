@@ -10,6 +10,10 @@ On builds configured with the update API, open Settings → About → Manage upd
 
 After closing the reader and flushing profile writes, the updater snapshots the profile, moves the old release to `releases/rollback/`, publishes the staged release at `releases/current/`, and requests a device restart. OTA only replaces the SD package. A website install can also replace the internal bootstrap.
 
+## This fork's releases
+
+This fork's Kobo build takes its updates from the fork's own GitHub releases (`glaucon1984/kobalt`), so that an update keeps the Lua plugins. The repository also publishes PocketBook releases, so the updater only considers releases whose tag starts with `kobo-` and reads the version after that prefix, which is the tag the package's manifest names: release `kobo-v1.0-beta.11-plugins.1` holds a package built with `KOBALT_RELEASE_VERSION=v1.0-beta.11-plugins.1`. Such a version has no order the updater knows, so an update is offered only by build number: the `Kobalt-qt5.zip` asset needs the label `Build <number>`, with the package's build number, and it has to be greater than the installed one. The build number is the first-parent commit count of `kobo-develop`. `KOBALT_UPDATE_API_URL` is `https://raw.githubusercontent.com/glaucon1984/kobalt/ota`: the `ota` branch holds one file per channel and target, such as `beta/qt5`, with the content `{"source":"github"}`. `platforms/kobo/update/download.cpp` holds the repository and the prefix; the loopback and device fixtures clear the prefix.
+
 ## First boot and recovery
 
 The bootstrap records a trial before loading the new binary. The trial stays open until the reader opens a book with its database ready and records acceptance. If the candidate cannot load, the bootstrap restores the previous package and its matching profile snapshot. If the device restarts during an unaccepted trial, recovery runs before loading the reader. The matching snapshot lets the old reader open its database after a one-way migration. There is no manual revert after acceptance because the snapshot can then contain stale reading data.

@@ -19,9 +19,12 @@ bool hasUpdateApi()
 Download::Download(int major, std::function<bool()> permit)
     : available(std::move(permit)),
       qtMajor(major),
-      releases(QStringLiteral("https://api.github.com/repos/nicoverbruggen/kobalt/releases")),
-      assets(QStringLiteral("https://github.com/nicoverbruggen/kobalt/releases/download/")),
-      channelApi(QStringLiteral(KOBALT_UPDATE_API_URL))
+      // This fork's own releases: the Kobo packages with Lua plugins. They are tagged
+      // kobo-<version>, beside the PocketBook releases of the same repository.
+      releases(QStringLiteral("https://api.github.com/repos/glaucon1984/kobalt/releases")),
+      assets(QStringLiteral("https://github.com/glaucon1984/kobalt/releases/download/")),
+      channelApi(QStringLiteral(KOBALT_UPDATE_API_URL)),
+      tagPrefix(QStringLiteral("kobo-"))
 {
 }
 
@@ -30,6 +33,7 @@ void Download::useDeviceFixture()
 {
     releases = QUrl(QStringLiteral("https://sync.fixture.test:8443/ota/releases"));
     assets = QUrl(QStringLiteral("https://sync.fixture.test:8443/ota/download/"));
+    tagPrefix.clear();
 }
 
 void Download::useFixture(quint16 port)
@@ -38,6 +42,7 @@ void Download::useFixture(quint16 port)
     releases = QUrl(origin + "/releases");
     assets = QUrl(origin + "/download/");
     channelApi = QUrl(origin + "/ota");
+    tagPrefix.clear();
 }
 #endif
 
@@ -213,7 +218,11 @@ bool Download::check(const QString &installed, Package &release, QString &error,
         }
         for (const auto &item : feed.array()) {
             const auto entry = item.toObject();
-            const auto tag = entry.value("tag_name").toString();
+            const auto released = entry.value("tag_name").toString();
+            if (!released.startsWith(tagPrefix))
+                continue;
+            // The package names its version without the prefix.
+            const auto tag = released.mid(tagPrefix.size());
             if (!entry.value("draft").isBool() || entry.value("draft").toBool()
                 || (channel == UpdateChannel::Stable
                     && (entry.value("prerelease").toBool(true) || tag.contains('-'))))
@@ -243,6 +252,8 @@ bool Download::check(const QString &installed, Package &release, QString &error,
                 candidateBuild = number;
                 candidate = tag;
                 release = { tag, name, hash, qint64(size), number };
+                if (!tagPrefix.isEmpty())
+                    selectedAsset = assetUrl(released, name);
             }
         }
         if (feed.array().size() < 30)

@@ -35,5 +35,7 @@ private:
     const int qtMajor;
     QUrl releases, assets;
     QUrl channelApi, selectedAsset;
+    // Release tags carry this prefix before the version that the package names.
+    QString tagPrefix;
 };
 } // namespace kobalt::update
