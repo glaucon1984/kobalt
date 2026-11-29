@@ -7,6 +7,7 @@
 #include "dictionaries/manager.h"
 #include "sleep_screen_files.h"
 #include "firmware_power.h"
+#include "lock_requests.h"
 #include "notes_mirror.h"
 #include "update_service.h"
 #include "support/main_thread.h"
@@ -214,6 +215,14 @@ Host::Host(storage::Paths paths, EngineFontInputs fonts, QString placeholder)
     heartbeat.setInterval(30000);
     connect(&heartbeat, &QTimer::timeout, this, &Host::logHeartbeat);
     heartbeat.start();
+    if (lockRequestsReady())
+        qInfo("kobalt-pb: lock requests of this process pass through the reader");
+    else
+        qCritical("kobalt-pb: libinkview's SendGlobalRequest not found: lock requests of this process reach nobody");
+    setLockWaitingHandler([this](bool waiting) {
+        lockWaiting = waiting;
+        updateKeepAwake();
+    });
     readReloadTest();
     connect(&reloadTestTimer, &QTimer::timeout, this, [this] {
         if (asleep || quitting || reloadTestClock.elapsed() >= reloadTestDurationMs) {
@@ -383,14 +392,19 @@ void Host::taskBackground() {
     // From here to the wake no reload request reaches the task manager, and the log says how
     // close the last one came and what the firmware's state is.
     lockReloadsStandby(true);
+    lockRequestsStandby(true);
     reloadTestTimer.stop();
     standbyBeganMs = QDateTime::currentMSecsSinceEpoch();
     standbyAwake.start();
     notSuspendedReported = false;
     lightAtStandby = lightAwake;
-    qInfo("kobalt-pb: standby: last page turn %lld ms ago, %s; %s",
+    const qint64 lockAge = lockRequestAge();
+    const QByteArray lockAsked = lockAge < 0 || lockAge > 10000
+                                     ? QByteArray("the lock not asked for by this process")
+                                     : "the lock asked for by this process " + QByteArray::number(lockAge) + " ms ago";
+    qInfo("kobalt-pb: standby: last page turn %lld ms ago, %s, %s; %s",
           lastPageTurn.isValid() ? static_cast<long long>(lastPageTurn.elapsed()) : -1LL,
-          lockReloadStatus().constData(), firmwareState().constData());
+          lockReloadStatus().constData(), lockAsked.constData(), firmwareState().constData());
     // A USB cable to a PC arrives as this same event (the firmware's PC Link / Charge prompt
     // takes the foreground); PC Link then takes the storage away and ends the app without a
     // close. Such a session is not resumed from the boot capture: the next open gets the
@@ -532,6 +546,7 @@ void Host::finishWake(const char *how) {
     powerOffWakeFallback.stop();
     asleep = false;
     lockReloadsStandby(false);
+    lockRequestsStandby(false);
     powerOffDueAt = LONG_MIN;
     if (standbyLightOff) {
         standbyLightOff = false;
@@ -685,7 +700,9 @@ void Host::logHeartbeat() {
     const qint64 awake = standbyAwake.elapsed() / 1000;
     qInfo("kobalt-pb: alive (asleep) for %lld s, awake for %lld s of them; %s", static_cast<long long>(byClock),
           static_cast<long long>(awake), firmwareState().constData());
-    if (!notSuspendedReported && !powerOffWakeHold && awake >= 300 && byClock - awake < 15) {
+    // Not on a cable: at the PC Link prompt and on the charger the device stays awake by itself.
+    if (!notSuspendedReported && !powerOffWakeHold && awake >= 300 && byClock - awake < 15 &&
+        IsUSBconnected() <= 0 && IsCharging() <= 0) {
         notSuspendedReported = true;
         qWarning("kobalt-pb: standby without a suspend for %lld s (half asleep): %s", static_cast<long long>(awake),
                  lockReloadStatus().constData());
@@ -854,7 +871,7 @@ void Host::usbEvent(int type) {
 
 void Host::updateKeepAwake() {
     keepAwake(openingBusy || downloadBusy || syncBusy || bootLogoBusy || inputBusy || powerOffWakeHold ||
-              notesBusy || updateBusy || sleepRefreshHolds > 0);
+              notesBusy || updateBusy || lockWaiting || sleepRefreshHolds > 0);
 }
 
 // Asks the reader's engine for the page of each highlight of the open book and keeps the answers

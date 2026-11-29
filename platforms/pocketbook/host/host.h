@@ -52,6 +52,8 @@ public:
     QElapsedTimer notePagesAsked;
     // Awake from a standby until the pages have come back and the mirror has run.
     bool notesBusy = false;
+    // Awake while a lock request is kept for a task manager that is restarting (lock_requests.h).
+    bool lockWaiting = false;
     void collectNotePages(std::function<void()> then);
     // Started by rotateScreen(); the first page paint with the reader ready gets a full flash.
     static QElapsedTimer rotationClock;

@@ -13,20 +13,34 @@
 #include <QVector>
 #include <QCoreApplication>
 #include "firmware_power.h"
+#include "lock_requests.h"
 #include "support/main_thread.h"
 #include <inkview.h>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace kobalt::pocketbook {
 namespace {
 bool pendingReload = false;
 int reloadsInFlight = 0;
 const int reloadMarginMs = 1000;
+// The task manager restarts for a reload (a new process id after every request, 0.6 to 0.9 s).
+// One direct request at a time: from a request until the task manager is back, or until the
+// request turned out not to be sent, later ones wait (GUI thread only).
+bool directRequestBusy = false;
+QString waitingReason;
+std::vector<std::function<void()>> waitingDone;
+// A moment for the new task manager after its process appears, and how long it is looked for.
+const int restartSettleMs = 300;
+const int restartLimitMs = 3000;
+// No reload request for this long after a lock was asked for by this process.
+const int lockQuietMs = 3000;
 // The last reload request, for the log line of a standby: when it was made, how, and what became
 // of it. The outcome and its time are written by the request's worker thread.
 QElapsedTimer lastReloadRequest; // GUI thread only
@@ -493,7 +507,9 @@ bool namesTaskManager(const QByteArray &line) {
 // The process the shell command picks: the first one `ps` lists whose command line names
 // taskmgr.app and not its visualizer. A task's id is its process id (SendEventTo is what
 // `iv2sh SendEventTo <pid>` calls).
-int findTaskManager() {
+// `above`: only processes started after that one (a higher id), which is how the task manager
+// that replaces a restarting one is found without reading every process's command line.
+int findTaskManager(int above = 0) {
     DIR *proc = opendir("/proc");
     if (!proc)
         return -1;
@@ -501,7 +517,7 @@ int findTaskManager() {
     while (const dirent *entry = readdir(proc)) {
         char *end = nullptr;
         const long pid = std::strtol(entry->d_name, &end, 10);
-        if (pid <= 0 || *end || (found > 0 && pid > found))
+        if (pid <= above || *end || (found > 0 && pid > found))
             continue;
         if (namesTaskManager(commandLine(int(pid))))
             found = int(pid);
@@ -510,8 +526,8 @@ int findTaskManager() {
     return found;
 }
 
-void reloadSettled(const std::function<void()> &done) {
-    QTimer::singleShot(reloadMarginMs, QCoreApplication::instance(), [done] {
+void reloadSettled(const std::function<void()> &done, int afterMs = reloadMarginMs) {
+    QTimer::singleShot(afterMs, QCoreApplication::instance(), [done] {
         --reloadsInFlight;
         if (done)
             done();
@@ -572,8 +588,59 @@ QByteArray lockReloadStatus() {
     return text;
 }
 
+namespace {
+// The requests that waited for a direct one: left for the first page turn after the wake
+// (pendingReload), their callers told. GUI thread.
+void dropWaitingRequests() {
+    if (waitingDone.empty() && waitingReason.isEmpty())
+        return;
+    pendingReload = true;
+    std::vector<std::function<void()>> waiting;
+    waiting.swap(waitingDone);
+    waitingReason.clear();
+    for (const auto &each : waiting)
+        if (each)
+            each();
+}
+
+// The task manager is back after a direct request (or was not seen again: task <= 0). The
+// request is settled a moment later, and what waited for it goes out as one request. GUI thread.
+void directRequestFinished(const std::function<void()> &done, int task, qint64 ms) {
+    directRequestBusy = false;
+    taskManagerBack(task, ms);
+    reloadSettled(done, restartSettleMs);
+    if (waitingReason.isEmpty())
+        return;
+    QTimer::singleShot(restartSettleMs + 50, QCoreApplication::instance(), [] {
+        if (waitingReason.isEmpty() || directRequestBusy)
+            return;
+        if (standbyBegun.load()) {
+            dropWaitingRequests();
+            return;
+        }
+        const QByteArray why = waitingReason.toLatin1();
+        std::vector<std::function<void()>> waiting;
+        waiting.swap(waitingDone);
+        waitingReason.clear();
+        requestLockImageReload(why.constData(), [waiting] {
+            for (const auto &each : waiting)
+                if (each)
+                    each();
+        });
+    });
+}
+}
+
 void requestLockImageReload(const char *reason, std::function<void()> done) {
     const QString why = QString::fromLatin1(reason);
+    if (directReload && directRequestBusy) {
+        // The task manager is restarting for the request before this one, or that request is
+        // still on its way: nobody would hear this one. It goes out when the task manager is back.
+        waitingReason = why;
+        waitingDone.push_back(std::move(done));
+        qInfo("kobalt-pb: lock image reload (%s) waits for the request before it", reason);
+        return;
+    }
     ++reloadsInFlight;
     lastReloadRequest.start();
     lastReloadDirect = directReload;
@@ -584,14 +651,16 @@ void requestLockImageReload(const char *reason, std::function<void()> done) {
         reloadThroughShell(why, std::move(done));
         return;
     }
+    directRequestBusy = true;
     // The event straight from this process: inkview's SendEventTo is a request to the firmware's
     // monitor, where the shell command took 250 ms and started a second inkview task on the way.
-    // A lock is asked for by this process too (libinkview maps the short power press to its lock
-    // action inside the foreground task's event loop and sends the task manager the request), so
-    // an event sent before the press reaches the task manager before the lock, and one that would
-    // follow the lock is held back: not sent once the standby has begun or the firmware's key lock
-    // flag is set. On a worker thread, since the request waits for the monitor's answer; that
-    // leaves the time between the check and the request, microseconds, for a press to slip into.
+    // The task manager restarts when the event reaches it. A lock asked for by this process
+    // (lock_requests.h) is seen there: after one, and once the standby has begun or the
+    // firmware's key lock flag is set, no event is sent, since a task manager that restarts with
+    // the device locked is the half-asleep standby; and a lock asked for while it restarts is
+    // kept and passed on when it is back. On a worker thread, since the request waits for the
+    // monitor's answer; that leaves the time between the checks and the request, microseconds,
+    // for a press to slip into.
     std::thread([why, done = std::move(done)] {
         QElapsedTimer clock;
         clock.start();
@@ -602,30 +671,37 @@ void requestLockImageReload(const char *reason, std::function<void()> done) {
         }
         const bool locked = keyLockTrusted.load() && keyLocked();
         const bool standby = standbyBegun.load();
+        const qint64 lockAge = lockRequestAge();
+        const bool lockAsked = lockAge >= 0 && lockAge < lockQuietMs;
         int sent = -1;
-        if (task > 0 && !locked && !standby) {
+        if (task > 0 && !locked && !standby && !lockAsked) {
             mainthread::blocking("lock-image-reload");
+            taskManagerRestarting(true);
             sent = SendEventTo(task, EVT_CONFIGCHANGED, 0, 0);
+            if (sent != 1)
+                taskManagerRestarting(false);
         }
         const qint64 micros = clock.nsecsElapsed() / 1000;
         lastReloadMicros = int(micros);
         lastReloadOutcome = sent == 1 ? ReloadSent : (sent < 0 && task > 0 ? ReloadHeldBack : ReloadFailed);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [why, done, task, standby, sent, micros] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [why, done, task, standby, locked, lockAge, sent, micros] {
             if (sent == 1) {
                 qInfo("kobalt-pb: lock image reload (%s) sent to the task manager (task %d) in %.1f ms%s",
                       qPrintable(why), task, micros / 1000.0,
                       standbyBegun.load() ? ", and a standby has begun since" : "");
-                reloadSettled(done);
-                return;
+                return; // settled when the task manager is back (below)
             }
+            directRequestBusy = false;
             if (task > 0 && sent < 0) {
                 // Nothing reached the task manager: the image on disk waits for the next turn.
+                const QByteArray asked = "a lock was asked for " + QByteArray::number(lockAge) + " ms ago";
                 qInfo("kobalt-pb: lock image reload (%s) held back: %s", qPrintable(why),
-                      standby ? "the standby had begun" : "the key lock is set");
+                      standby ? "the standby had begun" : locked ? "the key lock is set" : asked.constData());
                 pendingReload = true;
                 --reloadsInFlight;
                 if (done)
                     done();
+                dropWaitingRequests();
                 return;
             }
             qWarning("kobalt-pb: lock image reload (%s) not sent directly (task %d, result %d, %.1f ms): "
@@ -634,7 +710,28 @@ void requestLockImageReload(const char *reason, std::function<void()> done) {
             lastReloadDirect = false;
             lastReloadOutcome = ReloadWaiting;
             reloadThroughShell(why, done);
+            dropWaitingRequests();
         }, Qt::QueuedConnection);
+        if (sent != 1)
+            return;
+        // The task manager that replaces this one: a process with a higher id, looked for every
+        // 50 ms; every process once, late, in case the ids wrapped around.
+        int back = -1;
+        bool wide = false;
+        while (back <= 0 && clock.elapsed() < restartLimitMs) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            back = findTaskManager(task);
+            if (back <= 0 && !wide && clock.elapsed() > restartLimitMs / 2) {
+                wide = true;
+                back = findTaskManager();
+                if (back == task)
+                    back = -1;
+            }
+        }
+        taskManager = back > 0 ? back : 0;
+        const qint64 ms = clock.elapsed();
+        QMetaObject::invokeMethod(QCoreApplication::instance(),
+                                  [done, back, ms] { directRequestFinished(done, back, ms); }, Qt::QueuedConnection);
     }).detach();
 }
 }

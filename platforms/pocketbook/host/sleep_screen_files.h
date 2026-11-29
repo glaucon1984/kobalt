@@ -55,11 +55,13 @@ void markCurrentBook(const QString &bookPath, const QString &title = {});
 // runs on the GUI thread afterwards.
 bool writeLockImagesAsync(const QImage &image, const QImage &powerOff, std::function<void(bool)> done);
 // Asks taskmgr.app to reload the lock image now: EVT_CONFIGCHANGED sent to its task from this
-// process (inkview's SendEventTo, on a worker thread). `done` runs on the GUI thread once the
-// request has returned plus a margin for taskmgr's own work. A lock (standby) that lands while
-// taskmgr reloads leaves the device half asleep, and nothing refuses a lock (iv_sleepmode(0)
-// does not), so the request is not sent once a standby has begun or the firmware's key lock flag
-// is set: the reload is then left pending (lockReloadPending). Should the direct request fail
+// process (inkview's SendEventTo, on a worker thread). The task manager restarts for it, which
+// takes it most of a second; `done` runs on the GUI thread a moment after its successor is seen
+// in /proc, and a request made before that waits and goes out then. A task manager that restarts
+// with the device locked leaves it half asleep, and nothing refuses a lock (iv_sleepmode(0)
+// does not), so the request is not sent once a standby has begun, the firmware's key lock flag
+// is set or a lock was just asked for by this process (lock_requests.h): the reload is then
+// left pending (lockReloadPending). Should the direct request fail
 // (no task manager found, the monitor refusing), the shell command of the KOReader standbycover
 // plugin is run instead, as up to 0.14.1 (250 ms, a second inkview program on the way).
 void requestLockImageReload(const char *reason, std::function<void()> done = {});
