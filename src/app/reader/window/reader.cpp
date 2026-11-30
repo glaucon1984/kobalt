@@ -2349,9 +2349,9 @@ void Reader::askPlugins(const QString &query, std::shared_ptr<kobalt::ui::PanelT
     lookup.epoch = request;
     lookup.word = query;
     lookup.position = kobalt::plugins::position(book->readingActivity());
-    // An endnote or other link target is not reached until the reader stays there.
-    if (!linkHistory.isEmpty())
-        lookup.position = kobalt::plugins::capAtPage(lookup.position, linkHistory.first().page + 1);
+    // Always the page on screen. The cap at the page a jump left (capAtPage) is no longer
+    // applied: after a jump from the contents list on a first open it held the position at
+    // the cover, and X-Ray answered nothing until the book was reopened.
     QPointer<Reader> guard(this);
     // True while the sheet still waits for this request to open it.
     const auto waiting = [guard, request, epoch] {
