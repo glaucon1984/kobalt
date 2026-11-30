@@ -1989,3 +1989,40 @@ off `pocketbook-v0.14.4`, `pocketbook` moved to its commit (`cd6ca93e`).
   to the built-in sleep screen, and the detached shell command at a book's close.
 - A cable plugged within a second of a page turn (the residual of 2026-11-15) meets a restart
   that is the same length as before; nothing holds a reload back for a plug.
+
+## X-Ray silent on a first open: the plugin position after a jump (2026-11-30)
+
+Seen on the Era Lite with 0.14.4: two books opened for the first time (Snow Crash in English
+and in Spanish, each with its `.xray.json` beside it) showed no X-Ray card for any name; after
+closing and opening the book again the cards were there. It read as sidecars that load only at
+the second open. They load at the first.
+
+What the device says: on every lookup of the day, first opens included, the plugin thread
+replied within 2 to 17 ms (`plugins_ms` in the `panel-open` events of
+`profile/diagnostics/events.jsonl`), and nothing was logged by the plugin, which logs a missing
+or invalid sidecar. Both first opens show the menu, then a jump (`chapter-load`), then the
+lookups; the second opens show lookups with no jump before them. Which control made the jump
+is not in the log.
+
+The cause is in shared code and not in the port. Every jump (contents list, scrubber, a link)
+leaves a return point, and `Reader::askPlugins` capped the position it gave to plugins at the
+page the first jump left, so that an endnote would not count as reached
+(`capAtPage`, `src/plugins/plugin_position.h`, from the plugin branch). A book opened for the
+first time starts on its cover. After a jump from there to chapter 1 the position was page 1
+of 888, 0.11 %, and the first person of the book is known from 0.56 % (0.61 % in the Spanish
+sidecar). The cap held until Return or "Stay here and forget return position" in the menu, or
+until the book was closed. A reopened book starts where it was left, with no return point. The
+Kobo build has the same code and the same behaviour.
+
+Changed: the cap is no longer applied; a plugin gets the position of the page on screen,
+whatever came before. What goes with it: a lookup on a page reached through an endnote link or
+a jump ahead counts that page as reached, so X-Ray reveals up to there. `capAtPage` and its
+test stay, unused by the reader, to keep the difference from the plugin branch to one hunk;
+`doc/plugins.md` says what `position` now is.
+
+Version 0.14.5, a pre-release for the Nightly channel, with the same change in the Kobo build
+of the fork (`kobo-v1.0-beta.11-plugins.2`). Not tried on a device yet.
+
+Seen in passing and left alone: the two sidecars write every name of several words with
+no-break spaces ("Colonel Sanders"), which the plugin does not split into words. Whether the
+sidecar generator means that is not checked.
