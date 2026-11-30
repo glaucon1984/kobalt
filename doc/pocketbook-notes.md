@@ -2020,8 +2020,15 @@ a jump ahead counts that page as reached, so X-Ray reveals up to there. `capAtPa
 test stay, unused by the reader, to keep the difference from the plugin branch to one hunk;
 `doc/plugins.md` says what `position` now is.
 
-Version 0.14.5, a pre-release for the Nightly channel, with the same change in the Kobo build
-of the fork (`kobo-v1.0-beta.11-plugins.2`). Not tried on a device yet.
+Version 0.14.5, first a pre-release for the Nightly channel, with the same change in the Kobo
+build of the fork (`kobo-v1.0-beta.11-plugins.2`, build 530).
+
+Tried the same day on the Era Lite and on the Kobo Clara BW, both updated from inside the
+reader: X-Ray answers after a jump. The device logs of that run were not read. Released: the
+pre-release mark came off `pocketbook-v0.14.5` and `pocketbook` moved to its commit
+(`f6a6e912`); the Kobo release and `kobo-develop` (`6e10bbad`) likewise. The Kobo updater
+leaves pre-releases out only on its Stable channel, so there the pre-release was already offered
+on Beta.
 
 Seen in passing and left alone: the two sidecars write every name of several words with
 no-break spaces ("Colonel Sanders"), which the plugin does not split into words. Whether the
