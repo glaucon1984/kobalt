@@ -38,6 +38,10 @@ public:
     typedef int (*ForegroundFilter)();
     void setForegroundFilter(ForegroundFilter filter) { mForegroundFilter = filter; }
 
+    // inkview's sleep mode, from the host's keep-awake wish and the plugin's own (a page key it
+    // is holding back, see holdKey): awake while either asks for it.
+    static void setHostKeepAwake(bool keep);
+
 signals:
     // inkview gravity sensor code: 0 upright, 2 clockwise, 3 upside down, 1 counter-clockwise.
     void deviceOrientation(int value);
@@ -53,6 +57,42 @@ private:
     int handle(int type, int par1, int par2);
     void pump();
     static int mapKey(int ivKey);
+    void sendKey(int type, int ivKey);
+
+    // The key events of the last seconds, written to the log at every background event: what
+    // reached the task right before a standby. On an InkPad 4 a page key arrived about half a
+    // second before the standby a closing cover causes, and turned the page.
+    struct KeyRecord
+    {
+        qint64 at;
+        int type, key, count, keyLock;
+    };
+
+    static const int keyHistorySize = 12;
+    KeyRecord mKeyHistory[keyHistorySize];
+    int mKeyHistoryCount = 0;
+    QElapsedTimer mClock;
+    void noteKey(int type, int key, int count);
+    void logKeysBeforeBackground();
+
+    // The cover-key guard, off unless the file applications/kobalt/cover-key-guard exists. A
+    // page key pressed after a pause is held back for a moment: when its release was already
+    // waiting behind it (the button is not down any more as the press is delivered), it is
+    // kept until it is clear that no standby follows, and not delivered when one does.
+    enum class Held { None, Settling, Waiting };
+    Held mHeld = Held::None;
+    int mHeldKey = 0, mHeldPressType = 0, mHeldReleaseType = 0;
+    bool mHeldReleased = false;
+    int mLockedKey = 0; // a page key not delivered because the key lock was set, until its release
+    QElapsedTimer mHeldClock, mLastForeground;
+    QTimer mHeldTimer;
+    int mKeyGuard = -1; // not looked up yet
+    bool keyGuardEnabled();
+    bool holdKey(int type, int ivKey, bool afterPause);
+    void endHold(const char *why, bool deliver);
+    static void applySleepMode();
+    static bool sHostKeepAwake, sInputKeepAwake;
+
     void networkDone(int status, const char *how);
     void pollNetwork();
     bool knownNetworkInRange(bool *scanned);

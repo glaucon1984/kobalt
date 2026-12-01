@@ -188,19 +188,11 @@ void PbInkIntegration::animateNextStatic(int direction)
     self->m_screen->animateNext(direction);
 }
 
-// inkview suspends the device a few seconds after the last input (sleep mode 1), regardless of
-// work in progress: a book opening without touches stalled until the next tap. Keep-awake turns
-// that off (sleep mode 0) while the app is busy, and back on afterwards for idle reading.
-// The host asks again at every change of any of its reasons (a press, a page paint, a release),
-// mostly for the state inkview already has: 3018 calls for 400 page turns in one evening's log.
-// Those are answered from inkview's own state, which also holds if the firmware changed it.
+// The host's keep-awake wish. The sleep mode itself is set where the plugin's own reason to stay
+// awake is known as well (PbInkEvents::applySleepMode).
 void PbInkIntegration::setKeepAwakeStatic(int keep)
 {
-    const int mode = keep ? 0 : 1;
-    if (GetSleepmode() == mode)
-        return;
-    iv_sleepmode(mode);
-    qDebug("pbink: keep awake %s (inkview sleep mode %d)", keep ? "on" : "off", GetSleepmode());
+    PbInkEvents::setHostKeepAwake(keep != 0);
 }
 
 // Bring Wi-Fi up through the firmware, as KOReader does (WiFiPower + NetConnect: the firmware

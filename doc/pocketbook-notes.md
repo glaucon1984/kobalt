@@ -2033,3 +2033,141 @@ on Beta.
 Seen in passing and left alone: the two sidecars write every name of several words with
 no-break spaces ("Colonel Sanders"), which the plugin does not split into words. Whether the
 sidecar generator means that is not checked.
+
+## A page turned by a closing cover (2026-12-01, reported from an InkPad 4, not reproduced)
+
+Reported on 0.14.5 by an InkPad 4 owner (a comment on commit `f6a6e912`): closing the sleep
+cover sometimes leaves the book one page further. Their log has a "next" page key about 460 ms
+before the standby, its release 0 to 11 ms behind the press; switching taps and swipes off
+changes nothing, and neither the firmware's reader nor Kobalt on a Kobo does it. The InkPad 4
+has its page buttons on the front, under the screen, where the cover's lid lands. I have no
+InkPad 4, so what follows is from the code, the Era Lite's log and the library, not from the
+device.
+
+- The port turns the page at the key's press (`Host::eventFilter`, as the reader itself does on
+  Kobo). Nothing looks at how long a button was down.
+- A press whose release is 0 to 11 ms behind is not a mark of a false key. The quick loop hands
+  over one waiting event per call, 10 ms apart, so that figure means "the release was already
+  waiting when the press was delivered". In the Era Lite's log of 2026-10-29 to 11-29, 280 of
+  3345 page-key presses arrived like that, 0 or 1 ms apart: 244 of them turned a page, and 36
+  came after a pause of 1.5 s or more, real turns made while the device woke from its light
+  sleep (the others while a wipe held the GUI thread). Dropping short presses would lose about
+  one turn in thirty after a pause.
+- None of those 3345 presses on the Era Lite was followed by a standby within 1.5 s. What the
+  cover's key has that a real turn has not is the standby right behind it.
+- libinkview (6.11, the Era Lite's): `iv_process_event_loop_quick` reads the key lock only to
+  re-arm its timer and delivers keys whatever it reads. The header has `IV_KEY_COVEROPEN` (2)
+  and `IV_KEY_COVERCLOSE` (3); whether the task is sent them is not known, the plugin maps
+  neither. No function tells whether a cover is closed.
+- Not known: where the key comes from (the lid on the button, or the firmware), whether the key
+  lock flag is already set when it arrives, and why the firmware's reader is not affected.
+
+Changed, in the plugin only:
+
+- At every background event the log has the keys of the 3 s before it, each with its age, its
+  repeat count and the key lock flag when set: `pbink: keys in the 3 s before the background
+  event: ...`, unmapped keys included. One standby with a closing cover then says which of
+  the unknowns above hold.
+- The cover-key guard, off unless the file `applications/kobalt/cover-key-guard` exists (read
+  at the first page key after a start). With it, a page key pressed 0.7 s or more after the
+  last input waits 45 ms. No release by then: the button is down, the press is delivered. A
+  release by then: the pair waits until 700 ms after the press and is delivered unless a
+  background event comes first, in which case it is dropped and the log says so
+  (`pbink: cover-key guard: page key 25 not delivered ...`). The device is kept awake for the
+  wait, since Qt timers stop with the CPU; the sleep mode is now set in one place from the
+  host's wish and the plugin's (`PbInkEvents::applySleepMode`). What it costs while on: 45 ms
+  on a turn after a pause, and 0.7 s on the one in thirty whose release came with the press.
+  That is why it is not on for everyone: it is there to be tried on an InkPad 4. Not held: a
+  key in the 3 s after a wake (see the second round below).
+- The guard's other rule, added after the second round: a page key delivered while the
+  firmware's key lock flag is set is not delivered to the reader
+  (`pbink: cover-key guard: page key 25 not delivered (the key lock is set)`). It costs no
+  wait. Whether the InkPad's key arrives under the flag is what its log has to say.
+- With the file absent, key delivery is as before.
+
+### Tried on the Era Lite, with PocketBook's own cover (2026-12-01)
+
+Installed over USB (version file still 0.14.5), the log read after each round.
+
+First round, guard off: 32 page-key presses and releases in pairs, 20 repeats, every press a
+turn but two; keep-awake on and off 63 times each, alternating; 11 background events, each with
+its key line; eight locks by the cover's lid and their wakes as before.
+
+- A closing lid brings no key on the Era Lite: the only keys in the 3 s before a lock were my
+  own turns, 1.4 to 1.9 s before, each with its wipe. Keys 2 and 3 (the cover's) never arrive.
+  The buttons are on the side of the screen and far too stiff for the lid to press.
+- A page key in the first two seconds after a wake by the lid does not turn the page (twice;
+  the page number at the next standby is unchanged). The wake's reflow and the KOsync dialog
+  are under way then, and the press arrives with its release 0 or 1 ms behind. The plugin
+  delivered both; the reader did not turn. Not looked into, and not new as far as the code goes.
+- Three background events with the foreground event 0.7 s behind, key lock clear and the
+  foreground task still the reader, while the cover was being put on. The earlier log has four
+  like them. One came 251 ms after a lock-image reload request and has the *reload in flight*
+  warning; the device carried on. What they are is not known.
+
+Second round, guard on (the first version: no rule for the key lock, and keys held after a
+wake as at any other time): 58 presses and releases in pairs, keep-awake 63 and 63.
+
+- After a pause, with the thread idle: the press waits its 45 ms and the wipe ends 240 ms after
+  the press, where it ends 250 to 300 ms after it without the wait. Nothing to see.
+- Right after a wake the guard did harm. A press made 0.6 to 1.4 s after the foreground event
+  arrived with its release (the reflow held the thread), was held, and its timer fired late:
+  1805, 1864 and 1778 ms after the press, not 700, because switching Wi-Fi off after a scan
+  that found no known network held the thread for 1.2 s. The page then turned two and a half
+  seconds after the press, where without the guard the same press turns nothing. A press whose
+  release came 299 ms later was taken for a pair too, since the 45 ms timer had not fired in
+  between. Hence the two changes: no hold in the 3 s after a wake, and a release that comes
+  later than the settle time means a button that was down, whatever the timer did.
+- A page key pressed right before the lid closed, twice: press 733 and 723 ms before the
+  background event with the key lock clear, the page turned, and its release, delivered when
+  the wipe ended 461 and 469 ms before the event, had the key lock set. So the flag is set as
+  the lock begins, between 0.46 and about 0.7 s before EVT_BACKGROUND, which answers the open
+  point of 2026-11-29 for this device. The InkPad's key comes about 460 ms before its standby:
+  if the lock takes as long there, the key arrives as the lock begins or just after. Hence the
+  key lock rule.
+- No key was dropped in this round: no standby came within 700 ms of a held key.
+
+Open: the result on an InkPad 4, and with it whether the guard becomes the rule (for devices
+with front buttons, or with a shorter wait once the log gives the real figures) or is replaced
+by something that needs no wait (the cover's own key, or the key lock flag, if the log shows
+either in time).
+
+### The InkPad 4's log (issue 1 on the fork, 2026-12-01)
+
+PB743G with PocketBook's own Origami cover, 0.14.5, the launcher's debug log on:
+
+- 12:29:53.020 a real "next" press, its wipe, the release 219 ms after the press.
+- 12:29:55.007 `inkview event pump took 252 ms`, and 9 ms later the press and the release of
+  key 25 in the same millisecond, 1777 ms after the last input. The page turns (wipe at
+  55.191).
+- 12:29:55.475 EVT_BACKGROUND, 459 ms after the key, the key lock set by then.
+- Closing the cover very slowly brings no standby and no page turn.
+
+So the key is there when the firmware's step returns from a quarter of a second in which the
+lock presumably began, both events at once, and no standby without it. That reads as a key
+that comes with the cover's signal, not as a lid that happens to land on a button. The
+log does not say whether the key lock was set at the key.
+
+Against the guard: the pair arrives together after a pause and the background event follows
+within 700 ms, so the hold rule drops it; the key lock rule drops it too if the flag was set by
+then. The pause was only 1.8 s, so the guard's pause went from 1.5 s to 0.7 s: in the Era
+Lite's log a press 0.7 to 1.5 s after the last input arrives with its release 8 times in 568,
+under 0.7 s (quick flips) 260 times in 1761.
+
+Also in that standby line: `task manager 0` and `no lock image reload requested yet`, 231 s
+into the session. The host did not find the task manager's process on that device, so whether
+Kobalt's sleep screen is kept current on an InkPad 4 is open.
+
+### Third round on the Era Lite, the guard as it is now (2026-12-01)
+
+20 presses and releases in pairs, 8 repeats, 20 wipes, keep-awake 52 and 52, 11 standbys, and
+not one guard line: nothing was held after a wake (five presses about 1.3 s after the
+foreground event went through as they do without the guard), nothing arrived late, nothing was
+dropped. A press after a pause still waits its 45 ms. Two page keys pressed while the device
+was locked reached the task 0.4 s before the foreground event with the key lock already clear,
+so the key lock rule left them alone.
+
+Neither rule that drops a key could be made to act by hand: the presses made as the lid closed
+came 1.2 s or more before the background event. Both are untried until the InkPad 4 runs them.
+
+Version 0.14.6, a pre-release for the Nightly channel.

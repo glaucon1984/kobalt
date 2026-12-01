@@ -2,6 +2,7 @@
 #include "pbinkscreen.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QLoggingCategory>
 #include <qpa/qwindowsysteminterface.h>
 #include <dlfcn.h>
@@ -29,6 +30,203 @@ PbInkEvents::PbInkEvents(PbInkScreen *screen, bool debug, QObject *parent)
     connect(&mNetworkLimit, &QTimer::timeout, this, [this] { networkDone(-1, "safety limit"); });
     mNetworkPoll.setInterval(500);
     connect(&mNetworkPoll, &QTimer::timeout, this, &PbInkEvents::pollNetwork);
+    mClock.start();
+    mHeldTimer.setSingleShot(true);
+    mHeldTimer.setTimerType(Qt::PreciseTimer);
+    connect(&mHeldTimer, &QTimer::timeout, this, [this] {
+        // Settling: no release came, so the button is down, a press like any other. Waiting:
+        // the press and its release came together and no standby followed.
+        endHold(mHeld == Held::Settling ? "the button is down" : "no background event followed",
+                true);
+    });
+}
+
+bool PbInkEvents::sHostKeepAwake = false;
+bool PbInkEvents::sInputKeepAwake = false;
+
+// inkview suspends the device a few seconds after the last input (sleep mode 1), regardless of
+// work in progress: a book opening without touches stalled until the next tap. Keep-awake turns
+// that off (sleep mode 0) while the app is busy, and back on afterwards for idle reading.
+// The host asks again at every change of any of its reasons (a press, a page paint, a release),
+// mostly for the state inkview already has: 3018 calls for 400 page turns in one evening's log.
+// Those are answered from inkview's own state, which also holds if the firmware changed it.
+void PbInkEvents::applySleepMode()
+{
+    const int mode = (sHostKeepAwake || sInputKeepAwake) ? 0 : 1;
+    if (GetSleepmode() == mode)
+        return;
+    iv_sleepmode(mode);
+    qDebug("pbink: keep awake %s (inkview sleep mode %d)", mode == 0 ? "on" : "off",
+           GetSleepmode());
+}
+
+void PbInkEvents::setHostKeepAwake(bool keep)
+{
+    sHostKeepAwake = keep;
+    applySleepMode();
+}
+
+static const char *keyEventName(int type)
+{
+    switch (type) {
+    case EVT_KEYPRESS:
+        return "press";
+    case EVT_KEYRELEASE:
+        return "release";
+    case EVT_KEYREPEAT:
+        return "repeat";
+    case EVT_KEYPRESS_EXT:
+        return "press (ext)";
+    case EVT_KEYRELEASE_EXT:
+        return "release (ext)";
+    case EVT_KEYREPEAT_EXT:
+        return "repeat (ext)";
+    default:
+        return "event";
+    }
+}
+
+void PbInkEvents::noteKey(int type, int key, int count)
+{
+    // get_keylock() reads the state shared with the firmware and asks nobody.
+    mKeyHistory[mKeyHistoryCount % keyHistorySize] = { mClock.elapsed(), type, key, count,
+                                                       get_keylock() };
+    ++mKeyHistoryCount;
+}
+
+void PbInkEvents::logKeysBeforeBackground()
+{
+    static const qint64 windowMs = 3000;
+    const qint64 now = mClock.elapsed();
+    QByteArray keys;
+    const int stored = qMin(mKeyHistoryCount, keyHistorySize);
+    for (int i = mKeyHistoryCount - stored; i < mKeyHistoryCount; ++i) {
+        const KeyRecord &record = mKeyHistory[i % keyHistorySize];
+        if (now - record.at > windowMs)
+            continue;
+        if (!keys.isEmpty())
+            keys += ", ";
+        keys += keyEventName(record.type);
+        keys += " of key " + QByteArray::number(record.key) + " "
+                + QByteArray::number(now - record.at) + " ms before";
+        if (record.count)
+            keys += " (count " + QByteArray::number(record.count) + ")";
+        if (record.keyLock)
+            keys += " (key lock " + QByteArray::number(record.keyLock) + ")";
+    }
+    qInfo("pbink: keys in the 3 s before the background event: %s",
+          keys.isEmpty() ? "none" : keys.constData());
+}
+
+bool PbInkEvents::keyGuardEnabled()
+{
+    if (mKeyGuard < 0) {
+        mKeyGuard = QFile::exists(QCoreApplication::applicationDirPath()
+                                  + QStringLiteral("/cover-key-guard"))
+                ? 1
+                : 0;
+        if (mKeyGuard)
+            qInfo("pbink: cover-key guard on (the file cover-key-guard is beside the binary)");
+    }
+    return mKeyGuard > 0;
+}
+
+// Decides whether a key event is kept back; true when it was taken and must not be delivered
+// now. Measured on the Era Lite (3345 page-key presses in a month's log): 280 arrived with
+// their release 0 or 1 ms behind, most of them real turns made while the device woke from its
+// light sleep or while a wipe held this thread, so the release's arrival alone says nothing.
+// What the cover's key has besides is the standby half a second later, so a key that looks
+// like it waits for that long (guardHoldMs from its arrival), and only after a pause in the
+// input, when nobody is flipping pages.
+bool PbInkEvents::holdKey(int type, int ivKey, bool afterPause)
+{
+    static const int guardSettleMs = 45, guardHoldMs = 700;
+    const bool press = type == EVT_KEYPRESS || type == EVT_KEYPRESS_EXT;
+    const bool release = type == EVT_KEYRELEASE || type == EVT_KEYRELEASE_EXT;
+    if (release && ivKey == mLockedKey) {
+        mLockedKey = 0; // the release of a press that was not delivered
+        return true;
+    }
+    const int key = mapKey(ivKey);
+    const bool pageKey = key == Qt::Key_PageUp || key == Qt::Key_PageDown;
+    // The firmware sets its key lock flag as a lock begins, some 0.5 to 0.7 s before the task
+    // hears of it (Era Lite, 2026-12-01: clear at a page key's press 733 ms before the
+    // background event, set at its release 461 ms before). A page key delivered under it comes
+    // after the lock began, whatever pressed it.
+    if (press && pageKey && keyGuardEnabled() && get_keylock() > 0) {
+        mLockedKey = ivKey;
+        qInfo("pbink: cover-key guard: page key %d not delivered (the key lock is set)", ivKey);
+        return true;
+    }
+    if (mHeld != Held::None) {
+        if (release && ivKey == mHeldKey && !mHeldReleased) {
+            if (mHeld == Held::Settling && mHeldClock.elapsed() > guardSettleMs + 20) {
+                // The timer is late (this thread was busy) and the release later still: the
+                // button was down for a while, a press like any other.
+                endHold("the button was down", true);
+                return false;
+            }
+            mHeldReleased = true;
+            mHeldReleaseType = type;
+            if (mHeld == Held::Settling) {
+                // The quick loop hands over one waiting event per call, 10 ms apart: a release
+                // this soon was there before the press was delivered.
+                mHeld = Held::Waiting;
+                mHeldTimer.start(int(qMax<qint64>(1, guardHoldMs - mHeldClock.elapsed())));
+            }
+            return true;
+        }
+        // A repeat (the button is down after all), a second press, another key: in order.
+        endHold("more keys followed", true);
+        return false;
+    }
+    if (!press || !pageKey || !afterPause || !keyGuardEnabled())
+        return false;
+    mHeld = Held::Settling;
+    mHeldKey = ivKey;
+    mHeldPressType = type;
+    mHeldReleased = false;
+    mHeldClock.start();
+    // Qt timers stop with the CPU, and the device suspends within a second of the last input.
+    sInputKeepAwake = true;
+    applySleepMode();
+    mHeldTimer.start(guardSettleMs);
+    return true;
+}
+
+void PbInkEvents::endHold(const char *why, bool deliver)
+{
+    if (mHeld == Held::None)
+        return;
+    const bool waited = mHeld == Held::Waiting;
+    const bool released = mHeldReleased;
+    const int key = mHeldKey, pressType = mHeldPressType, releaseType = mHeldReleaseType;
+    const qint64 ms = mHeldClock.elapsed();
+    mHeld = Held::None;
+    mHeldTimer.stop();
+    sInputKeepAwake = false;
+    applySleepMode();
+    if (deliver) {
+        sendKey(pressType, key);
+        if (released)
+            sendKey(releaseType, key);
+        if (waited)
+            qInfo("pbink: cover-key guard: page key %d delivered %lld ms late (its release came with it; %s)",
+                  key, static_cast<long long>(ms), why);
+    } else {
+        qInfo("pbink: cover-key guard: page key %d not delivered (%s %lld ms after it%s)", key, why,
+              static_cast<long long>(ms), released ? "; its release came with it" : "");
+    }
+}
+
+void PbInkEvents::sendKey(int type, int ivKey)
+{
+    const bool release = type == EVT_KEYRELEASE || type == EVT_KEYRELEASE_EXT;
+    const bool repeat = type == EVT_KEYREPEAT || type == EVT_KEYREPEAT_EXT;
+    if (!release)
+        mLastTurn.start();
+    QWindowSystemInterface::handleKeyEvent(nullptr, release ? QEvent::KeyRelease : QEvent::KeyPress,
+                                           mapKey(ivKey), Qt::NoModifier, QString(), repeat);
 }
 
 // The scan's results against the configured networks. `scanned` tells whether the scan has
@@ -240,12 +438,15 @@ int PbInkEvents::handle(int type, int par1, int par2)
         // The firmware applies its own orientation to the task right before this event (also when
         // coming back from sleep or another task): pin portrait again, then the first frame,
         // unless the host wants the panel left alone (a wake the timed power-off caused).
+        mLastForeground.start();
         mScreen->lockPortrait();
         if (!(mForegroundFilter && mForegroundFilter()))
             mScreen->repaintAll();
         emit taskShown();
         break;
     case EVT_BACKGROUND:
+        logKeysBeforeBackground();
+        endHold("a background event followed", false);
         emit taskBackground();
         break;
     case EVT_USBSTORE_IN:
@@ -259,6 +460,7 @@ int PbInkEvents::handle(int type, int par1, int par2)
         QCoreApplication::quit();
         break;
     case EVT_POINTERDOWN:
+        endHold("a touch followed", true); // a key held back goes first, in order
         mLastInput.start();
         mDown = true;
         mLast = mScreen->toLogical(QPoint(par1, par2));
@@ -292,14 +494,17 @@ int PbInkEvents::handle(int type, int par1, int par2)
     case EVT_KEYPRESS_EXT:
     case EVT_KEYREPEAT_EXT:
     case EVT_KEYRELEASE_EXT: {
+        // A pause in the input, and not the seconds after a wake: the wake's reflow and the
+        // Wi-Fi switch-off hold this thread for a second or more, so a press made then arrives
+        // with its release whatever the button did, and a timer set then fires late (round 2
+        // on the Era Lite: such presses were delivered 1.8 s late, and turned the page then).
+        static const qint64 pauseMs = 700, afterWakeMs = 3000;
+        const bool afterPause = (!mLastInput.isValid() || mLastInput.hasExpired(pauseMs))
+                && (!mLastForeground.isValid() || mLastForeground.hasExpired(afterWakeMs));
+        noteKey(type, par1, par2);
         mLastInput.start();
-        const bool release = type == EVT_KEYRELEASE || type == EVT_KEYRELEASE_EXT;
-        const bool repeat = type == EVT_KEYREPEAT || type == EVT_KEYREPEAT_EXT;
-        if (!release)
-            mLastTurn.start();
-        const int key = mapKey(par1);
-        QWindowSystemInterface::handleKeyEvent(nullptr, release ? QEvent::KeyRelease : QEvent::KeyPress, key,
-                                               Qt::NoModifier, QString(), repeat);
+        if (!holdKey(type, par1, afterPause))
+            sendKey(type, par1);
         break;
     }
     case EVT_ORIENTATION:
