@@ -2286,4 +2286,12 @@ On the Era Lite (2026-12-02, a build of this change over USB, two books, each op
 Not seen: a book of several thousand pages (the five-minute limit), a cable plugged while a
 cache file is being written, and what the awake seconds cost in battery.
 
-Version 0.14.8, a pre-release for the Nightly channel.
+Version 0.14.8, first a pre-release for the Nightly channel.
+
+Tried the same day on the Era Lite, updated from inside the reader: the page counts come as
+above. The device log of that run was not read. Released: the pre-release mark came off
+`pocketbook-v0.14.8` and `pocketbook` moved to its commit (`caa777b8`). 0.14.8 is built on
+0.14.7, so the Beta channel gets the cover-key guard of the section before this one with it;
+0.14.6 and 0.14.7 stay pre-releases. The guard by model is still unconfirmed: the InkPad 4 has
+run the guard switched on by its file (0.14.6), and no log from that device shows the line
+`cover-key guard on (model ...)` yet.
