@@ -783,6 +783,17 @@ void DictionaryPanel::redrawChoices(bool atCurrent)
         return strings::get("dictionary_panel.for_language")
                 .arg(DictionaryManager::languageName(language));
     };
+    // A folder lists its dictionaries by name, so one for another language can
+    // arrive between two for this book. Each heading keeps its choices together.
+    const auto group = [&heading](const DictionaryChoice &choice) {
+        if (choice.id.startsWith(QLatin1String("plugin:")))
+            return 2;
+        return heading(choice) == strings::get("dictionaries.installed_other") ? 1 : 0;
+    };
+    std::stable_sort(all.begin(), all.end(),
+                     [&group](const DictionaryChoice &a, const DictionaryChoice &b) {
+                         return group(a) < group(b);
+                     });
     for (int i = 0; i < all.size(); ++i) {
         const QString caption = heading(all[i]);
         if (previous != caption)

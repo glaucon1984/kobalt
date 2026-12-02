@@ -5560,6 +5560,81 @@ int main(int argc, char **argv)
                         && definition->pages() == definitionPages,
                 "Closing dictionary choices did not restore the definition pager without reflow");
     }
+    // Platform dictionaries come first and a folder's follow by name, so one
+    // for another language arrives between two for the book. The chooser
+    // still lists the book's language under one heading, before the others.
+    {
+        kobalt::DictionaryPanel mixed(&reader);
+        QVector<kobalt::DictionaryChoice> listed;
+        for (int i = 0; i < 7; ++i)
+            listed.append({ QString("platform%1").arg(i), QString("Platform %1").arg(i),
+                            i ? "de" : "en", true });
+        listed.append({ "folder:advanced", "Advanced", "en" });
+        listed.append({ "folder:diccionario", "Diccionario", "es" });
+        listed.append({ "folder:shorter", "Shorter", {} });
+        mixed.setChoices(listed);
+        mixed.setLanguage("en");
+        kobalt::DictionaryResult shown;
+        shown.dictionary = "Shorter";
+        shown.dictionaryId = "folder:shorter";
+        shown.received = true;
+        shown.html = "<p>A definition.</p>";
+        reader.resize(1072, 1448);
+        mixed.open("word", shown, QRect(100, 100, 40, 40));
+        app.processEvents();
+        mixed.findChild<QPushButton *>("dictionarySelect")->click();
+        app.processEvents();
+        auto *choices = mixed.findChild<QWidget *>("dictionaryChoices");
+        auto *count = mixed.findChild<QLabel *>("dictionaryChoicesPages");
+        auto *next = mixed.findChild<QPushButton *>("dictionaryChoicesNext");
+        int turns = 0;
+        while (!count->text().startsWith("1 ")) {
+            next->click();
+            require(++turns < 40, "Mixed dictionary chooser has no first page");
+        }
+        // Headings and names in reading order, over every page.
+        QStringList order;
+        const auto firstPage = count->text();
+        do {
+            QVector<QWidget *> rows;
+            for (auto *child :
+                 choices->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                auto *button = qobject_cast<QPushButton *>(child);
+                const bool choice = button && button->isCheckable()
+                        && button->objectName().startsWith("dictionaryChoice");
+                if (child->isVisible() && (choice || dynamic_cast<kobalt::ui::ListHeader *>(child)))
+                    rows.append(child);
+            }
+            std::sort(rows.begin(), rows.end(), [](const QWidget *a, const QWidget *b) {
+                return a->y() != b->y() ? a->y() < b->y() : a->x() < b->x();
+            });
+            for (auto *row : rows) {
+                auto *header = dynamic_cast<kobalt::ui::ListHeader *>(row);
+                const auto text = header ? "# " + header->leftLabel()->text()
+                                         : static_cast<QPushButton *>(row)->text();
+                // A heading is repeated where its choices continue on the next page.
+                if (!header || !order.contains(text))
+                    order.append(text);
+                else
+                    require(std::none_of(
+                                    order.cbegin() + order.lastIndexOf(text) + 1, order.cend(),
+                                    [](const QString &entry) { return entry.startsWith("# "); }),
+                            "Dictionary chooser splits one heading around another");
+            }
+            next->click();
+            require(++turns < 80, "Mixed dictionary chooser did not wrap");
+        } while (count->text() != firstPage);
+        QStringList expected{
+            "# " + kobalt::strings::get("dictionary_panel.for_language").arg("English")
+        };
+        for (int i = 0; i < 7; ++i)
+            expected.append(QString("Platform %1").arg(i));
+        expected << "Advanced"
+                 << "Shorter"
+                 << "# " + kobalt::strings::get("dictionaries.installed_other") << "Diccionario";
+        require(order == expected,
+                "Dictionary chooser does not keep the book's language together and first");
+    }
     // The header names the word before the dictionary, in the book face. A
     // word the face cannot draw in full is drawn in the interface sans. The
     // Latin-only title serif stands in for the book face here.
