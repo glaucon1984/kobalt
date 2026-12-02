@@ -75,10 +75,11 @@ private:
     void noteKey(int type, int key, int count);
     void logKeysBeforeBackground();
 
-    // The cover-key guard, off unless the file applications/kobalt/cover-key-guard exists. A
-    // page key pressed after a pause is held back for a moment: when its release was already
-    // waiting behind it (the button is not down any more as the press is delivered), it is
-    // kept until it is clear that no standby follows, and not delivered when one does.
+    // The cover-key guard, on for the InkPad 4 and elsewhere with the file
+    // applications/kobalt/cover-key-guard (see keyGuardEnabled). A page key pressed after a
+    // pause is held back for a moment: when its release was already waiting behind it (the
+    // button is not down any more as the press is delivered), it is kept until it is clear
+    // that no standby follows, and not delivered when one does.
     enum class Held { None, Settling, Waiting };
     Held mHeld = Held::None;
     int mHeldKey = 0, mHeldPressType = 0, mHeldReleaseType = 0;

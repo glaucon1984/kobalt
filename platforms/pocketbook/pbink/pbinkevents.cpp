@@ -118,15 +118,30 @@ void PbInkEvents::logKeysBeforeBackground()
           keys.isEmpty() ? "none" : keys.constData());
 }
 
+// On for the InkPad 4 (PB743G), where a closing cover sends the key: seven closes in an
+// evening's log (issue 1 on the fork, 2026-12-02), all with the key lock still clear, so only
+// the hold catches it. On other devices it has nothing to catch and costs a wait, so there it
+// takes the file cover-key-guard beside the binary. The file no-cover-key-guard turns it off
+// anywhere.
 bool PbInkEvents::keyGuardEnabled()
 {
     if (mKeyGuard < 0) {
-        mKeyGuard = QFile::exists(QCoreApplication::applicationDirPath()
-                                  + QStringLiteral("/cover-key-guard"))
-                ? 1
-                : 0;
-        if (mKeyGuard)
+        const QString folder = QCoreApplication::applicationDirPath();
+        const char *reported = GetDeviceModel();
+        // "PB743G"; other models report in that form too ("PB710"), "PocketBook 743G" is covered.
+        const QByteArray model = QByteArray(reported ? reported : "").trimmed().toUpper();
+        if (QFile::exists(folder + QStringLiteral("/no-cover-key-guard"))) {
+            mKeyGuard = 0;
+            qInfo("pbink: cover-key guard off (the file no-cover-key-guard is beside the binary)");
+        } else if (QFile::exists(folder + QStringLiteral("/cover-key-guard"))) {
+            mKeyGuard = 1;
             qInfo("pbink: cover-key guard on (the file cover-key-guard is beside the binary)");
+        } else if (model.endsWith("743G")) {
+            mKeyGuard = 1;
+            qInfo("pbink: cover-key guard on (model %s)", model.constData());
+        } else {
+            mKeyGuard = 0;
+        }
     }
     return mKeyGuard > 0;
 }
