@@ -281,6 +281,10 @@ void ReaderController::begin(BookOpen book)
     };
 #ifdef KOBALT_POCKETBOOK
     request.positions = pocketbook::positionCodec();
+    // The parsed book, as on Kobo, in the profile's `.cache/`. Without it Hybrid
+    // has nothing to show the whole book from when a book is opened again: it
+    // parses the EPUB again for the page counts, and only after three page turns.
+    request.documentCachePath = paths.documentCache();
 #endif
 #ifdef Q_OS_ANDROID
     // The parsed book, as on Kobo: Hybrid shows the whole book soon after a

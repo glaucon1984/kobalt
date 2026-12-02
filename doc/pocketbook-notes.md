@@ -2210,3 +2210,80 @@ match is on the ending and the log names the model it matched. Not known: whethe
 with buttons under the screen send the key.
 
 Version 0.14.7, a pre-release for the Nightly channel.
+
+## Page counts that came minutes late: the parsed-book cache and the idle count (2026-12-02)
+
+Since upstream's Hybrid mode (the beta 9 line) a book opens on its chapter and the pages of
+the whole book are counted afterwards, in idle time; until then the chapter's page count and
+the book's are missing or estimates. On the Clara BW the counts are there a few seconds after a
+book opens. On the Era Lite (0.14.7) they came minutes later, or not within a short sitting.
+Two causes, both this port's, found in `profile/diagnostics/events.jsonl` and the code.
+
+**No parsed-book cache.** Hybrid has two ways to the whole book
+(`ReaderSession::refinePageEstimate`): from the parsed-book cache, tried as soon as a book is
+open, and a build from the EPUB, which waits for the third page turn of the session (or the
+reading menu) and then for 2 s without work for the engine (`buildQuietMilliseconds`). The
+cache path is given to the engine by the host: Kobo's coordinator passes the profile's
+`.cache/`, the standalone controller passed one only on Android. So this port never had one:
+no `.cache/` in the profile, `document_cache_hit` false at every open, `from_cache` false in
+every `full-document-ready` of the log, and the try at open over in 1.3 ms. Every sitting
+parsed the book again, three turns in. A reader on a Kobo meets that once per book and
+appearance.
+
+**The suspend.** The 2 s of quiet end just when this host lets the device sleep again (2 s
+after the last release), and a suspended CPU runs neither the timer nor the build:
+
+| Sitting | Third turn | Build began | Whole book ready | By the clock | Awake |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-01, 447 pages | 22:02:54 | 22:05:56 | 22:06:02 | 189 s | 9.4 s |
+| 2026-12-02, 447 pages | 21:46:02 | 21:46:04 | 21:46:08 | 6 s | 6.4 s |
+
+The second went well only because two more turns followed within seconds; its third turn was
+nine minutes after the open, at the pace the book was being read. The build itself is 4 to 5 s
+of work for that book and about 8 s for one of 888 pages.
+
+What changed:
+
+- `platforms/standalone/reader.cpp`: `request.documentCachePath = paths.documentCache()` under
+  `KOBALT_POCKETBOOK`, that is `applications/kobalt/profile/config/.cache/`, at most 128 MiB,
+  not used with less than 256 MiB free (`DocumentCacheScope`). The storage is FAT32 as Kobo's
+  is. The file of a book is written in idle steps once the whole book is shown, and the rest
+  at the close. The launcher's rollback copy takes the profile's files, not its folders, so
+  the cache is not copied; a USB install leaves it alone.
+- `Host::pollIdleWork`, every 250 ms of awake time while a book is open: the device stays
+  awake while the engine is in a job (`engineActivity().quiescent()` is false: the build runs
+  inside one, as do the preparation of the turn that shows the whole book, the cache steps and
+  the close), 600 ms past the last one, and for the quiet wait plus a second while the reader
+  still has pages to count (`ReaderWindow::paginationPending()`, new, the session's own). A
+  page turn's own jobs end inside the 2 s the host already holds after a release, so reading
+  a counted book keeps the device awake no longer than before. One hold ends after five
+  minutes at the latest and the next starts only after a touch or a key; not during a standby,
+  where the reader parks the engine. A hold of more than 2.5 s leaves a line,
+  `idle engine work: awake for N ms`.
+
+What to expect: a book opened for the first time after this change still counts after the
+third turn (as on Kobo), now within seconds of it, and the device stays awake for that. From
+the next open on the counts come from the cache, seconds after the page shows, without a turn.
+
+On the Era Lite (2026-12-02, a build of this change over USB, two books, each opened twice):
+
+| Book | First open: third turn to the whole book | Opened again: work for the whole book | Cache file |
+| --- | --- | --- | --- |
+| 447 pages | 8 s, one more turn in between | 0.8 s, from the cache, ready before the page showed | 480 KB |
+| 888 pages | 13 s, five more turns in between | 0.6 s, from the cache, 0.2 s after the page showed | 902 KB |
+
+- At the second open the page counts were on screen before KOsync's opening notice was gone.
+- `kobalt.log` has the holds: one of 3.9 s at the first turn of each first open (`nothing left
+  that runs without a page turn`: the wait for the third turn), then 8.5 s and 11.4 s for the
+  two builds (`done`). The opens from the cache left no line: their work was
+  over inside the hold of the open itself.
+- The close after a build took 1.6 s in all, 3 ms of it for the cache (`document-cache-save`):
+  the idle steps had written the file.
+- `document_cache_hit` in `opening-phases` stays false: that field is about the chapter the
+  book opens on, which is not read from the cache. `from_cache` in `full-document-ready` is
+  the one that tells.
+
+Not seen: a book of several thousand pages (the five-minute limit), a cable plugged while a
+cache file is being written, and what the awake seconds cost in battery.
+
+Version 0.14.8, a pre-release for the Nightly channel.

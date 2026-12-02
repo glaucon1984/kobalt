@@ -90,6 +90,18 @@ public:
     // the notice stayed until the next tap. Awake from a touch until 2 s after its release.
     bool inputBusy = false;
     QTimer inputSettle;
+    // The engine's idle work needs no input and a suspended CPU does none of it: Hybrid's count
+    // of the whole book (it starts after 2 s without a page turn and then lays the book out,
+    // seconds to minutes), the preparation of the turn that shows it, and the parsed-book cache
+    // written after that turn. Awake while the engine works, and through the quiet wait before
+    // the count while the reader still has pages to count (pollIdleWork). Bounded: after
+    // idleWorkLimit of one hold the device may sleep again, until the next touch or key.
+    static constexpr int idleWorkLimit = 5 * 60 * 1000;
+    bool idleWorkBusy = false, idleWorkSpent = false;
+    QTimer idleWorkPoll;
+    QElapsedTimer idleWorkSeen, idleWorkHeld;
+    void pollIdleWork();
+    void releaseIdleWork(const char *why);
     // USB state at the last touch or key: a USB connection that is new at EVT_BACKGROUND is a PC
     // plug (the firmware's PC Link / Charge prompt took the foreground), not a standby.
     bool usbAtLastInput = false;

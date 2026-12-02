@@ -423,7 +423,11 @@ Sleep and standby:
   now, so a device that switched itself off boots into the page and reopens the book.
 - **The device falling asleep mid-task.** A PocketBook goes into light sleep a few seconds after
   the last touch, even while the app is working; books stalled on the loading screen because of
-  it. Kobalt keeps the device awake while opening a book, downloading or syncing.
+  it. Kobalt keeps the device awake while opening a book, downloading or syncing, and for the
+  seconds in which it counts the pages of a book after the first page turns (minutes for a
+  very large book, five at most). The parsed book is then kept in
+  `applications/kobalt/profile/config/.cache/` (128 MB at most; it can be deleted at any time),
+  so the next time the book opens its page counts are there within seconds.
 - **Saving before standby and USB.** Progress is saved and flushed every time the device sleeps
   or is plugged into a computer, because the USB file transfer was seen to lose unsaved writes.
 

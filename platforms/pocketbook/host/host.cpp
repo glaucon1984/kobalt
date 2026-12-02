@@ -11,6 +11,8 @@
 #include "update_service.h"
 #include "support/main_thread.h"
 #include "storage/reader_storage.h"
+#include "engine/engine_activity.h"
+#include "reading/rendering_mode.h"
 #include <QJsonObject>
 #include <qpa/qplatformnativeinterface.h>
 #include <inkview.h>
@@ -150,6 +152,8 @@ Host::Host(storage::Paths paths, EngineFontInputs fonts, QString placeholder)
         platform::setReaderRefreshWindow(reader);
         reader->checkpoint();
         qInfo("kobalt-pb: book opened");
+        // From here to the end of the process: the engine's idle work keeps the device awake.
+        idleWorkPoll.start();
         noteLight();
         markCurrentBook(bookPath, QFileInfo(bookPath).completeBaseName());
         // Lock image for the first standby of this book (cover decode is asynchronous: give it a
@@ -198,6 +202,8 @@ Host::Host(storage::Paths paths, EngineFontInputs fonts, QString placeholder)
         inputBusy = false;
         updateKeepAwake();
     });
+    idleWorkPoll.setInterval(250);
+    connect(&idleWorkPoll, &QTimer::timeout, this, &Host::pollIdleWork);
     sleepRefreshTimer.setSingleShot(true);
     sleepRefreshTimer.setInterval(300);
     connect(&sleepRefreshTimer, &QTimer::timeout, this, [this] { refreshSleepScreen("reading"); });
@@ -367,6 +373,9 @@ void Host::taskBackground() {
     if (!reader || quitting || asleep || currentWidget() != reader)
         return;
     asleep = true;
+    // The engine's idle work waits for the wake (the reader parks the engine below).
+    releaseIdleWork("standby");
+    idleWorkSeen.invalidate();
     // From here to the wake no reload request reaches the task manager, and the log says how
     // close the last one came and what the firmware's state is.
     lockReloadsStandby(true);
@@ -814,7 +823,69 @@ void Host::usbEvent(int type) {
 
 void Host::updateKeepAwake() {
     keepAwake(openingBusy || downloadBusy || syncBusy || bootLogoBusy || inputBusy || powerOffWakeHold ||
-              notesBusy || updateBusy || sleepRefreshHolds > 0);
+              notesBusy || updateBusy || idleWorkBusy || sleepRefreshHolds > 0);
+}
+
+// Every 250 ms of awake time while a book is open (a suspended device runs no timers, so this
+// costs nothing while it sleeps). Upstream's Hybrid counts the pages of the whole book in idle
+// time: after the third page turn of a session, or at once for a book that is in the parsed-book
+// cache, once 2 s have passed without work for the engine (buildQuietMilliseconds). A Kobo is
+// awake then. This device suspends 2 s after the last key release, which is when that wait
+// ends: the count started late or not at all and went on only in the awake moments around the
+// next turns (the log of 2026-12-01: the whole book ready 189 s after the third turn, 9 s of
+// them awake; 4 to 8 s of work for books of 450 to 900 pages).
+// Awake, then, while the engine is in a job (the count runs inside one, on its own thread; so
+// do the preparation of the turn that shows the whole book, the parsed-book cache written in
+// steps after that turn, and the last of it at a close), and for the quiet wait plus a second
+// after the engine's last job while the reader still has pages to count. Between two jobs of
+// one piece of work the engine is idle for a moment: 600 ms cover that. Not during a standby:
+// the reader parks the engine there and the count goes on at the wake.
+void Host::pollIdleWork() {
+    auto *reader = controller.window();
+    if (!reader || asleep) {
+        releaseIdleWork("standby");
+        return;
+    }
+    if (!engineActivity().quiescent())
+        idleWorkSeen.start();
+    if (!idleWorkSeen.isValid())
+        return;
+    const bool counting = !quitting && currentWidget() == reader && reader->paginationPending();
+    const qint64 linger = counting ? renderingMode::buildQuietMilliseconds() + 1000 : 600;
+    if (idleWorkSeen.elapsed() >= linger) {
+        releaseIdleWork(counting ? "nothing left that runs without a page turn" : "done");
+        idleWorkSeen.invalidate();
+        return;
+    }
+    if (idleWorkBusy) {
+        if (idleWorkHeld.elapsed() >= idleWorkLimit) {
+            // A count that long is a very large book, or a job that does not end. Either way
+            // the battery comes first: the count goes on in the awake moments, as it did.
+            idleWorkSpent = true;
+            releaseIdleWork("limit");
+        }
+        return;
+    }
+    if (idleWorkSpent)
+        return;
+    idleWorkBusy = true;
+    idleWorkHeld.start();
+    updateKeepAwake();
+}
+
+void Host::releaseIdleWork(const char *why) {
+    if (!idleWorkBusy)
+        return;
+    idleWorkBusy = false;
+    updateKeepAwake();
+    // Every page turn holds for the moment its page and the pages beside it take: only a hold
+    // that outlasted the 2 s after a touch or key is worth a line.
+    const qint64 held = idleWorkHeld.elapsed();
+    if (held >= idleWorkLimit)
+        qWarning("kobalt-pb: idle engine work: still busy after %lld s awake, the device may sleep again",
+                 static_cast<long long>(held / 1000));
+    else if (held > 2500)
+        qInfo("kobalt-pb: idle engine work: awake for %lld ms (%s)", static_cast<long long>(held), why);
 }
 
 // Asks the reader's engine for the page of each highlight of the open book and keeps the answers
@@ -1085,6 +1156,7 @@ bool Host::eventFilter(QObject *object, QEvent *event) {
     if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
         if (event->type() == QEvent::MouseButtonPress) {
             usbAtLastInput = usbConnectedAtInput();
+            idleWorkSpent = false;
             inputSettle.stop();
             if (!inputBusy) {
                 inputBusy = true;
@@ -1107,8 +1179,11 @@ bool Host::eventFilter(QObject *object, QEvent *event) {
     }
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
         auto *key = static_cast<QKeyEvent *>(event);
-        if (event->type() == QEvent::KeyPress)
+        if (event->type() == QEvent::KeyPress) {
             usbAtLastInput = usbConnectedAtInput();
+            if (!key->isAutoRepeat())
+                idleWorkSpent = false;
+        }
         if (key->key() == Qt::Key_Home || key->key() == Qt::Key_Back) {
             if (event->type() == QEvent::KeyPress)
                 close();

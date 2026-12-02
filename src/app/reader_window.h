@@ -80,6 +80,11 @@ public:
     // A bounded final upload can briefly keep the CPU awake after the sleep view appears.
     virtual bool pendingNetworkSync() const { return false; }
 
+    // Whether Hybrid still has the pages of the whole book to count. For hosts
+    // whose device suspends between page turns: idle time does the count, so
+    // such a host keeps the device awake until it is done.
+    virtual bool paginationPending() const { return false; }
+
     virtual void prepareWake() = 0;
     virtual void cancelWake() = 0;
     virtual void sleepViewReady() = 0;
